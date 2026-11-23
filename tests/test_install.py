@@ -16,6 +16,7 @@ from configs import render, units
 from cli import verify_clients
 from plan import fresh, legacy, pair_id
 from profiles import active_amnezia, export, has_address, mac_uplink
+from transport import network_failure
 
 
 def host(role):
@@ -42,6 +43,11 @@ def host(role):
 
 
 class InstallerTest(unittest.TestCase):
+    def test_only_network_failures_trigger_the_ssh_jump(self):
+        self.assertTrue(network_failure(b"Connection timed out during banner exchange"))
+        self.assertFalse(network_failure(b"Host key verification failed"))
+        self.assertFalse(network_failure(b"Permission denied (publickey)"))
+
     def test_mac_uses_physical_network_and_recognizes_the_gui(self):
         network = SimpleNamespace(stdout="Network interfaces: utun8 en1\n")
         interfaces = SimpleNamespace(

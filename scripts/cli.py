@@ -153,7 +153,7 @@ def execute(args, ask, root, last, hosts):
     a, b = hosts
     info_b = b.read("discover.py")
     b6 = (info_b["owned"] or {}).get("plan", {}).get("b6") or choose(info_b, 6, args.b_v6, "B")[0]
-    info_a = a.read("discover.py", b6)
+    info_a = a.read("discover.py", b6, via=b)
     pair = pair_id(info_a, info_b)
     folder = root / pair
     flags = [info_a["owned"], info_b["owned"]]

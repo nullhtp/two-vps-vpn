@@ -8,11 +8,27 @@ import re
 import select
 import shlex
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def network_failure(message):
+    return any(
+        word in message.lower()
+        for word in (
+            b"timed out",
+            b"connection refused",
+            b"no route to host",
+            b"network is unreachable",
+            b"connection reset",
+            b"connection closed",
+            b"could not resolve hostname",
+        )
+    )
 
 
 class Host:
@@ -56,11 +72,29 @@ class Host:
             + "; fi",
         ]
 
-    def execute(self, shell, data, retry_read=False):
+    def execute(self, shell, data, retry_read=False, via=None):
         kw = {"input": data} if isinstance(data, bytes) else {"stdin": data}
-        result = subprocess.run(self.command(shell), stdout=subprocess.PIPE, **kw)
-        if result.returncode == 255 and retry_read:
-            time.sleep(2)
+        if retry_read:
+            with tempfile.TemporaryFile() as errors:
+                result = subprocess.run(
+                    self.command(shell), stdout=subprocess.PIPE, stderr=errors, **kw
+                )
+                errors.seek(0)
+                message = errors.read()
+            if result.returncode == 255 and network_failure(message):
+                if via:
+                    print(
+                        "Прямой SSH к A недоступен. Подключаюсь к A через SSH сервера B.",
+                        flush=True,
+                    )
+                    jump = shlex.join([*via.ssh, "-W", "[%h]:%p", via.name])
+                    self.ssh.extend(["-o", "ProxyCommand=" + jump])
+                else:
+                    time.sleep(2)
+                result = subprocess.run(self.command(shell), stdout=subprocess.PIPE, **kw)
+            elif message:
+                sys.stderr.buffer.write(message)
+        else:
             result = subprocess.run(self.command(shell), stdout=subprocess.PIPE, **kw)
         if result.returncode:
             raise RuntimeError(
@@ -68,10 +102,10 @@ class Host:
             )
         return result.stdout
 
-    def read(self, script, *args):
+    def read(self, script, *args, via=None):
         cmd = "exec python3 - " + " ".join(shlex.quote(str(x)) for x in args)
         return json.loads(
-            self.execute(cmd, (ROOT / "scripts" / script).read_bytes(), retry_read=True)
+            self.execute(cmd, (ROOT / "scripts" / script).read_bytes(), retry_read=True, via=via)
         )
 
     @contextmanager

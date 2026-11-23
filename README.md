@@ -18,6 +18,8 @@ gh repo clone nullhtp/two-vps-vpn && ./two-vps-vpn/vpn
 gh repo clone nullhtp/two-vps-vpn && ./two-vps-vpn/vpn --a ru-vps --b exit-vps --non-interactive
 ```
 
+Если прямой SSH к A прерывается по сети, скрипт автоматически попробует подключиться к A через B. Проверка ключа хоста и вход на A по-прежнему выполняются на вашем компьютере.
+
 ### Что нужно заранее
 
 - **На компьютере** нужны Python 3.9 или новее, OpenSSH, curl, Git и GitHub CLI. Apple Silicon и Intel поддерживаются. Ключ для входа на VPS должен работать через обычный SSH. Установщик пользуется вашим SSH-агентом.
