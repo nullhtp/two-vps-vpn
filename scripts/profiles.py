@@ -5,6 +5,7 @@ import configparser
 import ipaddress
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import socket
@@ -85,7 +86,32 @@ def export(folder, p, client, server):
         )
 
 
-def xray(folder, role, bins, targets, active_interface=None):
+def mac_uplink():
+    if platform.system() != "Darwin":
+        return None
+    result = subprocess.run(["/usr/sbin/scutil", "--nwi"], capture_output=True, text=True)
+    for line in result.stdout.splitlines():
+        if line.startswith("Network interfaces:"):
+            for name in line.split(":", 1)[1].split():
+                if not name.startswith(("utun", "tun", "ppp", "lo")):
+                    return name
+    return None
+
+
+def active_amnezia():
+    if platform.system() != "Darwin":
+        return None
+    listing = subprocess.run(["/sbin/ifconfig", "-a"], capture_output=True, text=True)
+    current = None
+    for line in listing.stdout.splitlines():
+        if line and not line[0].isspace():
+            current = line.split(":", 1)[0]
+        elif current and current.startswith("utun") and line.strip().startswith("inet 10.91.73.2 "):
+            return current
+    return None
+
+
+def xray(folder, role, bins, targets, uplink=None):
     link = urlsplit((folder / (role + "-Xray.txt")).read_text().strip())
     q = {k: v[0] for k, v in parse_qs(link.query).items()}
     with socket.socket() as reserve:
@@ -102,20 +128,7 @@ def xray(folder, role, bins, targets, active_interface=None):
         },
         "xhttpSettings": {"path": q["path"], "mode": q["mode"]},
     }
-    if active_interface:
-        route = subprocess.check_output(["/sbin/route", "-n", "get", link.hostname], text=True)
-        uplink = next(
-            (
-                line.split(":", 1)[1].strip()
-                for line in route.splitlines()
-                if line.strip().startswith("interface:")
-            ),
-            None,
-        )
-        if not uplink or uplink == active_interface:
-            raise ValueError(
-                "Проверьте внешний маршрут к IPv4 сервера A или отключите AmneziaVPN для проверки Xray"
-            )
+    if uplink:
         stream["sockopt"] = {"interface": uplink}
     config = {
         "log": {"loglevel": "none"},
@@ -197,7 +210,7 @@ def xray(folder, role, bins, targets, active_interface=None):
                 proc.wait()
 
 
-def amnezia(folder, role, bins, targets, dual):
+def amnezia(folder, role, bins, targets, dual, uplink=None):
     name = role + ("-AWG31.conf" if dual else "-AmneziaVPN.conf")
     cfg = configparser.ConfigParser(interpolation=None)
     with (folder / name).open() as file:
@@ -236,6 +249,7 @@ def amnezia(folder, role, bins, targets, dual):
         "DNS": [s.strip() for s in iface["DNS"].split(",")],
         "MTU": int(iface["MTU"]),
         "UAPI": "\n".join(lines) + "\n",
+        "Interface": uplink or "",
         "Targets": targets,
     }
     subprocess.run([str(bins / "probe")], input=json.dumps(job).encode(), check=True)

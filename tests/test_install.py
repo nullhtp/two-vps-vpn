@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from configs import render, units
 from cli import verify_clients
 from plan import fresh, legacy, pair_id
-from profiles import export, has_address
+from profiles import active_amnezia, export, has_address, mac_uplink
 
 
 def host(role):
@@ -42,12 +42,29 @@ def host(role):
 
 
 class InstallerTest(unittest.TestCase):
+    def test_mac_uses_physical_network_and_recognizes_the_gui(self):
+        network = SimpleNamespace(stdout="Network interfaces: utun8 en1\n")
+        interfaces = SimpleNamespace(
+            stdout="utun4: flags=123\n    inet 10.91.73.2 --> 10.91.73.2\n"
+        )
+        with (
+            patch("profiles.platform.system", return_value="Darwin"),
+            patch("profiles.subprocess.run", side_effect=[network, interfaces]),
+        ):
+            self.assertEqual(mac_uplink(), "en1")
+            self.assertEqual(active_amnezia(), "utun4")
+
     def test_unavailable_tcp_does_not_skip_udp_check(self):
         server = MagicMock()
         server.read.return_value = []
         server.observe_ingress.side_effect = lambda *args: nullcontext()
         flags = SimpleNamespace(active_interface=None, ipv6=False)
-        with patch("cli.xray", side_effect=RuntimeError("timeout")), patch("cli.amnezia") as udp:
+        with (
+            patch("cli.active_amnezia", return_value=None),
+            patch("cli.mac_uplink", return_value=None),
+            patch("cli.xray", side_effect=RuntimeError("timeout")),
+            patch("cli.amnezia") as udp,
+        ):
             with self.assertRaisesRegex(RuntimeError, "A / Xray"), redirect_stdout(io.StringIO()):
                 verify_clients([None, server], {}, "new", flags, None, None)
         udp.assert_called_once()

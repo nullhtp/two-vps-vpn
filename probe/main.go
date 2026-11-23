@@ -25,10 +25,10 @@ import (
 
 type target struct{ Host, IP, Path, Expect string }
 type job struct {
-	Addresses, DNS []netip.Addr
-	MTU            int
-	UAPI           string
-	Targets        []target
+	Addresses, DNS  []netip.Addr
+	MTU             int
+	UAPI, Interface string
+	Targets         []target
 }
 
 func generateKey() error {
@@ -97,7 +97,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	d := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	bind := conn.NewDefaultBind()
+	if j.Interface != "" {
+		bind, err = physicalBind(j.Interface)
+		if err != nil {
+			tun.Close()
+			return err
+		}
+	}
+	d := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
 	defer d.Close()
 	if err = d.IpcSet(j.UAPI); err != nil {
 		return errors.New("AmneziaWG отклонил профиль")

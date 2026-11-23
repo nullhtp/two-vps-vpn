@@ -11,7 +11,7 @@ import tempfile
 
 from assets import ROOT, ensure
 from plan import choose, fresh, legacy, pair_id
-from profiles import active_mac, amnezia, export, private, xray
+from profiles import active_amnezia, active_mac, amnezia, export, private, xray, mac_uplink
 from transport import Host
 
 
@@ -83,9 +83,15 @@ def verify_servers(hosts, p, layout, wait=False):
 
 
 def verify_clients(hosts, p, layout, args, folder, bins, backup=False):
-    if args.active_interface and (args.ipv6 or backup or platform.system() != "Darwin"):
-        raise ValueError("--active-interface применим к основному IPv4-профилю на Mac")
+    active = args.active_interface or active_amnezia()
+    if active and (args.ipv6 or backup or platform.system() != "Darwin"):
+        raise ValueError(
+            "Для проверки резерва и IPv6 отключите AmneziaVPN на Mac и запустите check без --active-interface"
+        )
     targets = hosts[1].read("audit.py", "B", layout, "dual" if args.ipv6 else "v4", json.dumps(p))
+    uplink = mac_uplink()
+    if uplink:
+        print("Выход из Mac к серверу:", uplink, flush=True)
     failures = []
     for role in (["A", "B"] if backup else ["A"]):
         for name, protocol in (("Xray", "tcp"), ("AmneziaWG", "udp")):
@@ -93,11 +99,11 @@ def verify_clients(hosts, p, layout, args, folder, bins, backup=False):
             try:
                 with hosts[1].observe_ingress(p, protocol) if role == "A" else nullcontext():
                     if protocol == "tcp":
-                        xray(folder, role, bins, targets, args.active_interface)
-                    elif args.active_interface:
-                        active_mac(args.active_interface, targets)
+                        xray(folder, role, bins, targets, uplink)
+                    elif active:
+                        active_mac(active, targets)
                     else:
-                        amnezia(folder, role, bins, targets, args.ipv6)
+                        amnezia(folder, role, bins, targets, args.ipv6, uplink)
             except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
                 failures.append(f"{role} / {name}: {exc}")
     if failures:
