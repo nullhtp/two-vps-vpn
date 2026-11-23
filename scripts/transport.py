@@ -1,0 +1,142 @@
+"""OpenSSH transport. Keep binary bundles and their credentials off the command line."""
+
+import io
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import re
+import select
+import shlex
+import subprocess
+import tarfile
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Host:
+    def __init__(self, role, name, port, config, sock, batch):
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./@:\[\]-]*", name) or "/" in name:
+            raise ValueError("Укажите псевдоним SSH или адрес user@host")
+        self.role, self.name = role, name
+        self.ssh = [
+            "ssh",
+            "-T",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ConnectTimeout=12",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ControlMaster=auto",
+            "-o",
+            "ControlPersist=40",
+            "-S",
+            str(Path(sock) / role),
+        ]
+        if batch:
+            self.ssh += ["-o", "BatchMode=yes"]
+        if port:
+            self.ssh += ["-p", str(port)]
+        if config:
+            self.ssh += ["-F", str(config)]
+
+    def command(self, shell):
+        return [
+            *self.ssh,
+            self.name,
+            'if [ "$(id -u)" -eq 0 ]; then exec sh -c '
+            + shlex.quote(shell)
+            + "; else exec sudo -n sh -c "
+            + shlex.quote(shell)
+            + "; fi",
+        ]
+
+    def execute(self, shell, data, retry_read=False):
+        kw = {"input": data} if isinstance(data, bytes) else {"stdin": data}
+        result = subprocess.run(self.command(shell), stdout=subprocess.PIPE, **kw)
+        if result.returncode == 255 and retry_read:
+            time.sleep(2)
+            result = subprocess.run(self.command(shell), stdout=subprocess.PIPE, **kw)
+        if result.returncode:
+            raise RuntimeError(
+                f"{self.role} ({self.name}): команда по SSH завершилась с кодом {result.returncode}"
+            )
+        return result.stdout
+
+    def read(self, script, *args):
+        cmd = "exec python3 - " + " ".join(shlex.quote(str(x)) for x in args)
+        return json.loads(
+            self.execute(cmd, (ROOT / "scripts" / script).read_bytes(), retry_read=True)
+        )
+
+    @contextmanager
+    def observe_ingress(self, plan, protocol):
+        args = (plan["a6"], plan["b6"], protocol, str(plan["b" + protocol]))
+        cmd = "exec python3 - " + " ".join(shlex.quote(arg) for arg in args)
+        with (ROOT / "scripts/ingress.py").open("rb") as source:
+            proc = subprocess.Popen(
+                self.command(cmd), stdin=source, stdout=subprocess.PIPE, bufsize=0
+            )
+        try:
+            if (
+                not select.select([proc.stdout], [], [], 15)[0]
+                or proc.stdout.readline().strip() != b"READY"
+            ):
+                raise RuntimeError("B: не удалось начать проверку входящего IPv6")
+            yield
+            if (
+                not select.select([proc.stdout], [], [], 6)[0]
+                or proc.stdout.readline().strip() != b"MATCH"
+            ):
+                raise RuntimeError(
+                    "B: не обнаружен трафик " + protocol.upper() + " от IPv6 сервера A"
+                )
+            print(
+                f'B принял {protocol.upper()} с {plan["a6"]} на [{plan["b6"]}]:{plan["b"+protocol]}',
+                flush=True,
+            )
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+
+    def rpc(self, action, d, files=(), peer=None):
+        def add(buf, name, data):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o600
+            buf.addfile(info, io.BytesIO(data))
+
+        with tempfile.TemporaryFile() as tmp:
+            with tarfile.open(fileobj=tmp, mode="w:gz", compresslevel=2) as tar:
+                for src in [ROOT / "scripts/node.py", ROOT / "scripts/configs.py", *files]:
+                    tar.add(src, arcname=src.name, recursive=False)
+                add(
+                    tar,
+                    "request.json",
+                    json.dumps({"action": action, "deployment": d, "peer": peer}).encode(),
+                )
+            tmp.seek(0)
+            cmd = 'set -eu; umask 077; d=$(mktemp -d /var/tmp/two-vps.XXXXXXXX); trap \'rm -rf -- "$d"\' EXIT; tar -xzf - -C "$d"; python3 "$d/node.py"'
+            out = self.execute(cmd, tmp)
+        lines = [x for x in out.splitlines() if x.startswith(b"TVPN ")]
+        if len(lines) != 1:
+            raise RuntimeError(self.role + ": отсутствует ответ установщика")
+        return json.loads(lines[0][5:])
+
+    def close(self):
+        subprocess.run(
+            [*self.ssh, "-O", "exit", self.name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
