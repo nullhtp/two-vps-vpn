@@ -86,16 +86,22 @@ def verify_clients(hosts, p, layout, args, folder, bins, backup=False):
     if args.active_interface and (args.ipv6 or backup or platform.system() != "Darwin"):
         raise ValueError("--active-interface применим к основному IPv4-профилю на Mac")
     targets = hosts[1].read("audit.py", "B", layout, "dual" if args.ipv6 else "v4", json.dumps(p))
+    failures = []
     for role in (["A", "B"] if backup else ["A"]):
-        print("Проверяю Xray через", role, flush=True)
-        with hosts[1].observe_ingress(p, "tcp") if role == "A" else nullcontext():
-            xray(folder, role, bins, targets, args.active_interface)
-        print("Проверяю AmneziaWG через", role, flush=True)
-        with hosts[1].observe_ingress(p, "udp") if role == "A" else nullcontext():
-            if args.active_interface:
-                active_mac(args.active_interface, targets)
-            else:
-                amnezia(folder, role, bins, targets, args.ipv6)
+        for name, protocol in (("Xray", "tcp"), ("AmneziaWG", "udp")):
+            print("Проверяю", name, "через", role, flush=True)
+            try:
+                with hosts[1].observe_ingress(p, protocol) if role == "A" else nullcontext():
+                    if protocol == "tcp":
+                        xray(folder, role, bins, targets, args.active_interface)
+                    elif args.active_interface:
+                        active_mac(args.active_interface, targets)
+                    else:
+                        amnezia(folder, role, bins, targets, args.ipv6)
+            except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+                failures.append(f"{role} / {name}: {exc}")
+    if failures:
+        raise RuntimeError("\n".join(failures))
 
 
 def install(hosts, p, deps, artifacts):

@@ -1,15 +1,19 @@
 import configparser
+from contextlib import nullcontext, redirect_stdout
 import ipaddress
+import io
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from configs import render, units
+from cli import verify_clients
 from plan import fresh, legacy, pair_id
 from profiles import export, has_address
 
@@ -38,6 +42,16 @@ def host(role):
 
 
 class InstallerTest(unittest.TestCase):
+    def test_unavailable_tcp_does_not_skip_udp_check(self):
+        server = MagicMock()
+        server.read.return_value = []
+        server.observe_ingress.side_effect = lambda *args: nullcontext()
+        flags = SimpleNamespace(active_interface=None, ipv6=False)
+        with patch("cli.xray", side_effect=RuntimeError("timeout")), patch("cli.amnezia") as udp:
+            with self.assertRaisesRegex(RuntimeError, "A / Xray"), redirect_stdout(io.StringIO()):
+                verify_clients([None, server], {}, "new", flags, None, None)
+        udp.assert_called_once()
+
     def test_ip_check_uses_whole_addresses(self):
         self.assertFalse(has_address(b"192.0.2.111", "192.0.2.11"))
         self.assertTrue(has_address(b"<p>192.0.2.11</p>", "192.0.2.11"))
