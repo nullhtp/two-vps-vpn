@@ -18,7 +18,7 @@ def preview_copy(screen, title, value):
         else:
             screen.heading("Select and copy the text below")
             print(value, flush=True)
-            input("  A system clipboard is unavailable. Press Enter when finished. ")
+            read_report(screen, "Select and copy the report", value)
 
 
 def diagnostic_flow(screen, perform):

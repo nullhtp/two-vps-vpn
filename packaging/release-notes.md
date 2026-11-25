@@ -1,7 +1,10 @@
-VPN Access now suggests the next action on Home and shows when this computer last checked your VPN.
+VPN Access v1.2.0 adds separate owner and guest workflows.
 
-- **Fix connection** shows which checks passed, explains the failed check and lets you retry or preview a support report before copying it.
-- **Set up my VPN** walks through sign-in, the IPv6 link, VPN services and internet access. Retry the failed step or resume after closing the app. The IPv6 step can prepare a message for your hosting provider.
-- **Update VPN Access** reviews stable releases from this private repository. The app checks the download against GitHub's digest and SHA256SUMS, starts the candidate for a self-test, and keeps an offline rollback option.
+- **Connect this computer** opens the owner profile with a registered AmneziaVPN document handler. The manual path shows the exact file and import instructions.
+- **Give someone access → Export file** creates a private copy named for the guest device. Existing devices keep their keys.
+- **Devices** shows the selected guest, its last confirmed handshake and actions. Narrow terminals open a separate detail screen.
+- **Server setup** accepts pasted hosting-panel details or an SSH command. Review and edit the address, login and port for either VPS before signing in.
+- Website results draw the main VPN path for each exit selected by B’s current routing rules.
+- Use mouse clicks and the wheel, Tab and Shift+Tab in forms, and Esc to go back. **Ctrl+K / Find…** searches actions and device names. Try **anna qr** or **backup**.
 
-To start, download the archive for your computer and extract it. On macOS open **Open VPN Access.command**, on Windows open **VPNAccess.exe**, and on Linux run **./VPNAccess** in a terminal. If you use v1.0.3 or earlier, open this download once to get the new updater.
+From v1.1.0, choose **Update VPN Access → Check for updates**. To start from an archive, extract it and open **Open VPN Access.command** on macOS, **VPNAccess.exe** on Windows, or **./VPNAccess** on Linux.

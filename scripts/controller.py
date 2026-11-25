@@ -127,3 +127,40 @@ def copy_text(value):
             if result.returncode == 0:
                 return True
     return False
+
+
+def read_clipboard():
+    """Read local text only after an explicit Paste action. Never log the contents."""
+    import shutil
+
+    if sys.platform == "darwin":
+        commands = [["pbpaste"]]
+    elif os.name == "nt":
+        commands = [
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Write((Get-Clipboard -Raw))",
+            ]
+        ]
+    else:
+        commands = [["wl-paste", "--no-newline"]] if os.environ.get("WAYLAND_DISPLAY") else []
+        if os.environ.get("DISPLAY"):
+            commands.extend(
+                [["xclip", "-selection", "clipboard", "-o"], ["xsel", "--clipboard", "--output"]]
+            )
+    for command in commands:
+        if shutil.which(command[0]):
+            try:
+                result = subprocess.run(command, capture_output=True, timeout=4, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if result.returncode == 0:
+                if len(result.stdout) > 65536:
+                    raise ValueError(
+                        "Copy just the connection details for one server (up to 64 KB)."
+                    )
+                return result.stdout.decode("utf8", "replace")
+    return None

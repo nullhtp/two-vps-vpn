@@ -1,13 +1,13 @@
 """First-run setup through the same entry point that the three desktop launchers use."""
 
-from contextlib import nullcontext, redirect_stdout
 import io
 import json
-from pathlib import Path
 import re
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext, redirect_stdout
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import cli
 from login_session import LoginSession
 from plan import choose
-from setup_wizard import endpoint, server_fields, setup
+from server_form import edit_servers, endpoint
+from setup_wizard import setup
+from terminal_events import Paste
 from terminal_ui import Screen
 from test_install import host
 
@@ -79,6 +81,17 @@ class SetupTest(unittest.TestCase):
         if resume:
             keys.append("1")
             answers = []
+        if not resume:
+            keys += [
+                Paste("IPv4: 192.0.2.1\nLogin: alice\nSSH port: 2201"),
+                "\t",
+                "\t",
+                "\t",
+                Paste("ssh bob@192.0.2.2"),
+                "\t",
+                "\t",
+                "\r",
+            ]
         if reaches_review and not resume:
             keys.append(review)
         if retry or self.fail_configuration_once:
@@ -192,21 +205,27 @@ class SetupTest(unittest.TestCase):
             self.assertFalse(review({"a4": connection["a_v4"], "b4": "192.0.2.2"}, "new"))
 
         with (
-            patch("terminal_ui.read_key", side_effect=["2", "q"]),
             patch(
-                "builtins.input",
+                "terminal_ui.read_key",
                 side_effect=[
-                    "192.0.2.1:2200",
-                    "alice",
+                    Paste("ssh -p 2200 alice@192.0.2.1"),
+                    "\t",
+                    "\t",
+                    "\t",
+                    Paste("ssh bob@192.0.2.2"),
+                    "\t",
+                    "\t",
+                    "\r",
+                    "2",
+                    Paste("192.0.2.3"),
+                    "\t",
+                    "\t",
+                    Paste("22"),
+                    "\t",
+                    "\t",
+                    "\t",
+                    "\r",
                     "q",
-                    "",
-                    "",
-                    "192.0.2.2",
-                    "bob",
-                    "192.0.2.3",
-                    "",
-                    "",
-                    "",
                 ],
             ),
             redirect_stdout(io.StringIO()),
@@ -250,11 +269,27 @@ class SetupTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             endpoint("203.0.113.2:70000")
         with (
-            patch("builtins.input", side_effect=["bad IP", "192.0.2.1", "192.0.2.2:2222", ""]),
+            patch(
+                "terminal_ui.read_key",
+                side_effect=[
+                    Paste("192.0.2.1"),
+                    "\t",
+                    "\t",
+                    "\t",
+                    Paste("192.0.2.1"),
+                    "\t",
+                    "\t",
+                    "\r",
+                    Paste("192.0.2.2:2222"),
+                    "\t",
+                    "\t",
+                    "\r",
+                ],
+            ),
             redirect_stdout(io.StringIO()),
         ):
-            fields = server_fields(Mock(), "b", {}, other="192.0.2.1")
-        self.assertEqual(fields, {"b": "root@192.0.2.2", "b_port": 2222})
+            fields = edit_servers(Screen(True), {})
+        self.assertEqual((fields["b"], fields["b_port"]), ("root@192.0.2.2", 2222))
         self.info["B"]["addresses"]["eth0"].pop()
         out, counts = self.run_setup(reaches_review=False)
         plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)

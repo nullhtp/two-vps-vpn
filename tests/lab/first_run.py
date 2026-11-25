@@ -159,11 +159,10 @@ def drive(folder, passwords):
     try:
         proc.expect_exact("Esc/Q Quit")
         proc.send("5")
-        for ip, user in SERVERS.values():
-            proc.expect_exact("Q to go back")
-            proc.sendline(ip)
-            proc.expect_exact("Login [root]")
-            proc.sendline(user)
+        proc.expect_exact("Your two servers")
+        for n, (ip, user) in enumerate(SERVERS.values()):
+            proc.send("\x1b[200~IPv4: " + ip + "\nLogin: " + user + "\nSSH port: 22\x1b[201~")
+            proc.send("\t\t" + ("\r" if n else "\t"))
         seen = []
         while True:
             step = proc.expect(

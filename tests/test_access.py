@@ -1,18 +1,18 @@
 """Exercise the same access commands and TUI flows on each controller OS."""
 
-from contextlib import nullcontext, redirect_stdout
 import base64
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext, redirect_stdout
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,8 +21,13 @@ import access_tui
 import cli
 from controller import local_lock, prepare_state
 from guest_node import config
-from guests import device_names, names_from_file, numbered_names
-from guests import BatchResult, ProfileResult
+from guests import (
+    BatchResult,
+    ProfileResult,
+    device_names,
+    names_from_file,
+    numbered_names,
+)
 from plan import pair_id
 from terminal_ui import ListCursor, Screen, width
 from transport import Host
@@ -185,7 +190,24 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(self.remote.peers["team-01"]["public"], "another-issuer")
 
     def test_tui_paste_preview_cancel_and_confirm(self):
-        keys = iter(["4", "2", "n", "4", "2", "y", "\r", "q"])
+        from terminal_events import Paste
+
+        keys = iter(
+            [
+                "4",
+                "2",
+                Paste("alpha\nbeta"),
+                "\x04",
+                "n",
+                "4",
+                "2",
+                Paste("alpha\nbeta\nALPHA"),
+                "\x04",
+                "y",
+                "\r",
+                "q",
+            ]
+        )
         lines = iter(["alpha", "beta", ".", "alpha", "beta", "ALPHA", "."])
         output = io.StringIO()
         with (
@@ -218,14 +240,15 @@ class AccessTest(unittest.TestCase):
             self.assertEqual(
                 access_tui.Screen(True).choose("Devices", ["One", "Two"], searchable=True), 1
             )
-        api = Mock(return_value=["Two"])
+        api = Mock(return_value=[dict(name="Two", local=False, public="peer", seen=0)])
         with (
             patch("access_tui.terminal_display", return_value=nullcontext(True)),
-            patch("terminal_ui.read_key", side_effect=["3", "\r", "\r", "q", "q"]),
+            patch("terminal_ui.read_key", side_effect=["3", "\r", "\r", "\r", "q", "q"]),
+            patch.object(Screen, "dimensions", return_value=(100, 30)),
             redirect_stdout(io.StringIO()),
         ):
-            access_tui.run(api)
-        api.assert_called_once_with("users")
+            access_tui.run(api, dict(a="entry", b="exit"))
+        api.assert_called_once_with("devices")
 
     def test_search_retains_unicode_query_and_plain_terminal_accepts_numbers(self):
         devices = ["Bob", "Ира Phone", "Ира Tablet", "Queen"]
@@ -302,8 +325,23 @@ class AccessTest(unittest.TestCase):
 
     def test_bulk_form_reprompts_only_the_invalid_number(self):
         with (
-            patch("terminal_ui.read_key", return_value="1"),
-            patch("builtins.input", side_effect=["Team", "0", "two", "2", ""]),
+            patch(
+                "terminal_ui.read_key",
+                side_effect=[
+                    "1",
+                    *"Team",
+                    "\t",
+                    "0",
+                    "\t",
+                    "\r",
+                    *"two",
+                    "\t",
+                    "\r",
+                    "2",
+                    "\t",
+                    "\r",
+                ],
+            ),
             redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(access_tui.batch_input(Screen(True)), ["Team-01", "Team-02"])
@@ -376,8 +414,8 @@ class AccessTest(unittest.TestCase):
 
             wait_for(b"Esc/Q Quit")
             os.write(master, b"\r")
-            wait_for(b"Q to go back")
-            os.write(master, b"q\r")
+            wait_for(b"Your two servers")
+            os.write(master, b"\x1b")
             wait_for(b"Esc/Q Quit")
             os.write(master, b"\x1b[H")
             wait_for(b"Esc/Q Quit")
@@ -387,8 +425,8 @@ class AccessTest(unittest.TestCase):
             os.write(master, b"\r")
             wait_for(b"Esc/Q Back")
             os.write(master, b"2")
-            wait_for(b"Finish with a single dot")
-            os.write(master, b"One\rTwo\r.\r")
+            wait_for(b"Paste device names")
+            os.write(master, b"\x1b[200~One\nTwo\x1b[201~\x04")
             wait_for(b"Create profiles [Y]")
             os.write(master, b"n")
             wait_for(b"Esc/Q Quit")

@@ -1,8 +1,6 @@
 """Plain-language first-time setup, shared with the existing installer."""
 
-import ipaddress
 import json
-import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +9,7 @@ from typing import Optional
 from controller import open_folder
 from issues import ISSUES, ProviderSettingsError, cause, support_text
 from recovery_ui import preview_copy
+from server_form import edit_servers
 
 STEPS = ("Server sign-in", "IPv6 link", "VPN services", "Internet access")
 
@@ -107,73 +106,6 @@ class SetupResult:
     profiles: Optional[Path] = None
 
 
-def endpoint(text):
-    address, colon, port = text.strip().partition(":")
-    try:
-        ip = str(ipaddress.IPv4Address(address))
-    except ValueError:
-        raise ValueError(
-            "Copy the four-part IP address from your server order, for example 203.0.113.10."
-        ) from None
-    if colon and (
-        not port.isascii() or not port.isdecimal() or len(port) > 5 or not 1 <= int(port) <= 65535
-    ):
-        raise ValueError(
-            "Use an IP address, or IP:port if your provider gave you a special login port."
-        )
-    return ip, int(port) if colon else 22
-
-
-def server_fields(screen, role, saved, other=None):
-    entry = role == "a"
-    screen.heading(
-        "Server in Russia" if entry else "Server outside Russia",
-        "Server setup",
-        "1 of 4",
-    )
-    screen.note(
-        "Your phone or computer connects here. Russian sites see this server."
-        if entry
-        else "Your VPN runs here. Other sites see this server."
-    )
-    screen.note("Copy the IP and login from your provider's panel.")
-    user, _, address = (saved.get(role) or "").rpartition("@")
-    try:
-        default, _ = endpoint(address)
-    except ValueError:
-        default, user = "", ""
-    port = saved.get(role + "_port") or 22
-    if default and port != 22:
-        default += f":{port}"
-    while True:
-        hint = f" [{default}]" if default else ""
-        entered = input(f"\n  Server IP{hint} (Q to go back) > ").strip()
-        if entered.lower() == "q":
-            return None
-        try:
-            ip, port = endpoint(entered or default)
-            if ip == other:
-                raise ValueError(
-                    "Enter the other server's IP. The two servers need different addresses."
-                )
-        except ValueError as exc:
-            screen.note(str(exc), "33")
-            continue
-        default = ip if port == 22 else f"{ip}:{port}"
-        while True:
-            account = (
-                input(f"  Login [{user or 'root'}] (/back to edit IP) > ").strip() or user or "root"
-            )
-            if account == "/back":
-                break
-            if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", account):
-                fields = {role: f"{account}@{ip}", role + "_port": port}
-                if entry:
-                    fields["a_v4"] = ip
-                return fields
-            screen.note("Enter the login name from the provider, for example root or ubuntu.", "33")
-
-
 def firewall_help(p):
     print(
         f"If your provider has a firewall, ask support to allow these connections:\n"
@@ -211,9 +143,14 @@ def review_servers(screen, p, state):
         )
         if selection != 2:
             return selection
-        screen.heading("Provider firewall settings", "Server setup")
-        firewall_help(p)
-        input("  Press Enter to return to the review. ")
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from terminal_ui import read_report
+
+        with redirect_stdout(StringIO()) as out:
+            firewall_help(p)
+        read_report(screen, "Provider firewall settings", out.getvalue())
 
 
 def setup(screen, perform, saved, draft=None):
@@ -237,15 +174,9 @@ def setup(screen, perform, saved, draft=None):
             connection["a_v4"] = saved["a"].rsplit("@", 1)[-1]
             reuse = False
         else:
-            entry = server_fields(screen, "a", saved)
-            if not entry:
+            connection = edit_servers(screen, saved)
+            if connection is None:
                 return False
-            saved.update(entry)
-            exit_server = server_fields(screen, "b", saved, entry["a_v4"])
-            if not exit_server:
-                continue
-            saved.update(exit_server)
-            connection = {**entry, **exit_server}
         screen.heading("Sign in to your servers", "Server setup", "1 of 4")
         screen.note("The terminal asks for each password when needed. Typing stays hidden.")
         screen.note(

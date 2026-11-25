@@ -3,6 +3,8 @@
 import subprocess
 
 from controller import open_folder
+from device_ui import connect_computer, device_action, devices, give_access
+from finder import HOME, find
 from guest_node import label
 from guests import (
     MAX_DEVICES,
@@ -12,124 +14,12 @@ from guests import (
     numbered_names,
 )
 from setup_wizard import STEPS, setup
-from terminal_ui import ListCursor, Screen, read_report, terminal_display
-
-
-def show_profile(screen, result, perform):
-    status = "Reopened" if result.reopened else "Created"
-    description = (
-        f"{status} profile for {result.name}\n{result.path}\n"
-        "In AmneziaVPN, use + → Import from file and select VPN.conf."
-    )
-    while True:
-        choice = screen.choose(
-            "Profile ready",
-            ["Open folder [O]", "Back", "Show phone QR code", "Check first connection"],
-            description,
-            initial=1,
-            shortcuts={"o": 0},
-        )
-        if choice is None or choice == 1:
-            return
-        if choice == 0:
-            open_folder(result.path.parent)
-        elif choice == 2:
-            open_folder(perform("qr", device=result))
-            description = (
-                "Scan the code in AmneziaVPN, tap Connect, then choose Check first connection."
-            )
-        else:
-            from datetime import datetime
-
-            screen.heading("Waiting for this device")
-            screen.note("Tap Connect in AmneziaVPN. Checking B for up to 90 seconds…")
-            stamp = perform("handshake", device=result.name)
-            description = (
-                "B confirmed this device. First observed handshake: "
-                + str(datetime.fromtimestamp(stamp).astimezone())
-                if stamp
-                else "No handshake from this key yet. Check the imported profile and try again."
-            )
-
-
-def create_one(screen, perform):
-    screen.heading("Create or reopen a profile")
-    screen.note("Give this device a name, such as Alex Phone. An existing name reopens its file.")
-    while True:
-        entered = input("\n  Device name (blank to go back) > ").strip()
-        if not entered:
-            return
-        try:
-            name = label(entered)
-            break
-        except ValueError as exc:
-            screen.note(str(exc), "33")
-    screen.note("Connecting to the servers…")
-    show_profile(screen, perform("share", device=name), perform)
-
-
-def browse_devices(screen, perform, revoke):
-    screen.heading("Active devices")
-    screen.note("Loading devices from server B…")
-    devices = list(perform("users"))
-    if not devices:
-        if revoke:
-            screen.choose("No guest devices to revoke", ["Back"])
-        elif (
-            screen.choose(
-                "No guest devices yet",
-                ["Create a profile", "Back"],
-                "Create a profile for the first phone or computer.",
-            )
-            == 0
-        ):
-            create_one(screen, perform)
-        return
-    cursor = ListCursor()
-    while devices:
-        title = "Choose a device to revoke" if revoke else "Browse active devices"
-        selected = screen.choose(title, devices, searchable=True, cursor=cursor)
-        if selected is None:
-            return
-        name = devices[selected]
-        if not revoke:
-            screen.heading(name)
-            screen.note("Opening this device’s profile…")
-            show_profile(screen, perform("share", device=name), perform)
-            continue
-        choice = screen.choose(
-            "Revoke access?",
-            ["Keep access", "Revoke access"],
-            f"{name}\nAll copies of this profile will stop working.",
-        )
-        if choice == 1:
-            screen.heading("Revoking access")
-            revoked = perform("revoke", device=name)
-            message = (
-                f"Access revoked for {name}." if revoked else f"{name} already has no guest access."
-            )
-            screen.note(message, "32")
-            input("  Press Enter to return. ")
-            devices.pop(selected)
-            cursor.item = min(selected, len(devices) - 1)
-
-
-def number_field(screen, prompt, maximum=None, default=None):
-    while True:
-        raw = input(f"  {prompt} > ").strip() or default
-        if not raw or raw.lower() == "q":
-            return None
-        if raw.isascii() and raw.isdecimal() and len(raw) <= 48:
-            value = int(raw)
-            if value >= 1 and (maximum is None or value <= maximum):
-                return value
-        screen.note(
-            f"Enter a number from 1 to {maximum}." if maximum else "Enter a positive whole number.",
-            "33",
-        )
+from terminal_ui import ListCursor, Navigate, Screen, read_report, terminal_display
 
 
 def batch_input(screen):
+    from forms import FieldError, form
+
     mode = screen.choose(
         "Create profiles in bulk",
         ["Numbered names", "Paste a list of names", "Read a names file"],
@@ -139,57 +29,60 @@ def batch_input(screen):
     if mode is None:
         return []
     if mode == 0:
-        screen.heading("Numbered names", "Bulk profiles")
-        screen.note("Example: Team-01, Team-02, Team-03. Type Q in a number field to go back.")
-        while True:
-            prefix = input("\n  Name prefix (blank to go back) > ").strip()
-            if not prefix:
-                return []
+        data = screen.drafts.setdefault(
+            "numbered-devices", {"prefix": "", "count": "", "start": "1"}
+        )
+
+        def validate():
             try:
-                label(prefix)
+                label(data["prefix"])
             except ValueError as exc:
-                screen.note(str(exc), "33")
-                continue
-            count = number_field(
-                screen, f"Number of devices (1–{MAX_DEVICES})", maximum=MAX_DEVICES
-            )
-            if count is None:
-                return []
-            start = number_field(screen, "First number [1]", default="1")
-            if start is None:
-                return []
-            try:
-                return numbered_names(prefix, count, start)
-            except ValueError as exc:
-                screen.note(str(exc), "33")
-    if mode == 1:
-        screen.heading("Paste device names", "Bulk profiles")
-        screen.note("One name per line. Finish with a single dot on its own line.")
-        while True:
-            lines = []
-            while True:
-                line = input()
-                if line.strip() == ".":
-                    break
-                lines.append(line)
-            if not any(s.strip() for s in lines):
-                return []
-            try:
-                return device_names(lines)
-            except ValueError as exc:
-                screen.note(f"{exc}\nPaste your corrected list, then enter a single dot.", "33")
-    screen.heading("Read a names file", "Bulk profiles")
-    screen.note("Use a UTF-8 text file with one device name per line.")
+                raise FieldError("prefix", str(exc)) from None
+            for field in ("count", "start"):
+                raw = data[field]
+                if (
+                    not raw.isascii()
+                    or not raw.isdecimal()
+                    or len(raw) > 12
+                    or not 1 <= int(raw)
+                    or field == "count"
+                    and int(raw) > MAX_DEVICES
+                ):
+                    message = (
+                        f"Enter a count between 1 and {MAX_DEVICES}."
+                        if field == "count"
+                        else "Enter a positive starting number."
+                    )
+                    raise FieldError(field, message)
+
+        if form(
+            screen,
+            "Numbered names",
+            {"prefix": "Name prefix", "count": "Device count", "start": "First number"},
+            data,
+            validate=validate,
+            section="Bulk profiles",
+            submit="Review names",
+        ):
+            names = numbered_names(data["prefix"], int(data["count"]), int(data["start"]))
+            screen.drafts.pop("numbered-devices", None)
+            return names
+        return []
+    title = "Paste device names" if mode == 1 else "Read a names file"
+    value = ""
+    message = "One device name per line." if mode == 1 else "Enter the path to a UTF-8 file."
     while True:
-        path = input("\n  File path (blank to go back) > ").strip()
-        if not path:
+        value = screen.ask(title, default=value, multiline=mode == 1, description=message)
+        if not value:
             return []
-        if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
-            path = path[1:-1]
         try:
-            return names_from_file(path)
+            return (
+                device_names(value.splitlines())
+                if mode == 1
+                else names_from_file(value.strip().strip('"').strip("'"))
+            )
         except (OSError, ValueError) as exc:
-            screen.note(str(exc), "33")
+            message = str(exc)
 
 
 def confirm_batch(screen, names):
@@ -301,107 +194,152 @@ def batch_results(screen, perform, names):
                 break
 
 
-def run(perform, saved=None, last_check=None, draft=None):
+def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
+    from app_update_ui import app_updates
     from home import home_view
+    from maintenance_ui import backup, maintenance, updates
+    from recovery_ui import diagnostic_flow
 
     saved = {} if saved is None else saved
     setup_defaults = dict(saved)
     focus, previous_primary = None, None
+    action, value = "home", None
     with terminal_display() as ansi:
         screen = Screen(ansi)
+        if on_screen:
+            on_screen(screen)
+        screen.finder = lambda: find(
+            screen, perform, configured=bool(saved.get("a") and saved.get("b"))
+        )
         while True:
-            primary, title, context = home_view(saved, last_check() if last_check else {})
-            pending = draft() if draft else {}
-            if pending:
-                endpoints = pending["endpoints"]
-                if any(
-                    saved.get(k) != endpoints[k]
-                    or (saved.get(k + "_port") or 22) != endpoints[k + "_port"]
-                    for k in ("a", "b")
-                ):
-                    context = (
-                        "Unfinished setup · A "
-                        + endpoints["a"].rsplit("@", 1)[-1]
-                        + " · B "
-                        + endpoints["b"].rsplit("@", 1)[-1]
-                    )
-                context += "\nContinue setup · " + STEPS[pending["step"] - 1]
-                if pending["step"] < 4 or not saved.get("a"):
-                    primary, title = 4, "Set up my VPN"
-            if focus is None or primary != previous_primary:
-                focus = primary
-            previous_primary = primary
-            action = screen.choose(
-                title,
-                [
-                    "Connect a device",
-                    "Browse active devices",
-                    "Revoke access",
-                    "Create profiles in bulk",
-                    "Set up my VPN on two servers",
-                    "Fix connection",
-                    "Which exit does a website use?",
-                    "Backup and maintenance",
-                    "Update VPN Access",
-                ],
-                context,
-                back="Quit",
-                initial=focus,
-                section="Your VPN  /  Next step",
-                groups={0: "Device access", 4: "Servers"},
-                hints=[
-                    "One phone or computer",
-                    "Find a device by name",
-                    "Disconnect a device",
-                    "Issue a profile per device",
-                    "Install or check your VPN",
-                    "Test both profiles from this computer",
-                    "Look up a domain, URL or IP",
-                    "Move to a new computer and manage servers",
-                    "Update or restore the app on this computer",
-                ],
-            )
-            if action is None:
-                return
-            focus = action
             try:
-                if action == 8:
-                    from app_update_ui import app_updates
-
-                    app_updates(screen, perform("app-state"))
-                elif action == 7:
-                    from maintenance_ui import maintenance
-
-                    maintenance(screen, perform)
-                elif action == 6:
-                    screen.heading("Look up a website")
-                    destination = input("  Website or IP (blank to go back) > ").strip()
-                    if destination:
-                        read_report(screen, "Website route", perform("route", device=destination))
-                elif action == 5:
-                    from recovery_ui import diagnostic_flow
-
-                    diagnostic_flow(screen, perform)
-                elif action == 4:
-                    if setup(screen, perform, setup_defaults, pending):
-                        focus = 0
-                elif action == 3:
+                if action == "home":
+                    primary, title, context = home_view(saved, last_check() if last_check else {})
+                    pending = draft() if draft else {}
+                    if pending:
+                        endpoints = pending["endpoints"]
+                        if any(
+                            saved.get(k) != endpoints[k]
+                            or (saved.get(k + "_port") or 22) != endpoints[k + "_port"]
+                            for k in ("a", "b")
+                        ):
+                            context = (
+                                "Unfinished setup · A "
+                                + endpoints["a"].rsplit("@", 1)[-1]
+                                + " · B "
+                                + endpoints["b"].rsplit("@", 1)[-1]
+                            )
+                        context += "\nContinue setup · " + STEPS[pending["step"] - 1]
+                        if pending["step"] < 4 or not saved.get("a"):
+                            primary, title = 4, "Set up my VPN"
+                    if focus is None or primary != previous_primary:
+                        focus = primary
+                    previous_primary = primary
+                    choice = screen.choose(
+                        title,
+                        [r[1] for r in HOME],
+                        context,
+                        back="Quit",
+                        initial=focus,
+                        section="Your VPN  /  Next step",
+                        groups={0: "Device access", 4: "Servers"},
+                        hints=[
+                            "Use your own VPN profile",
+                            "Create a separate guest profile",
+                            "Search, share or revoke",
+                            "Issue a profile per device",
+                            "Install or check your VPN",
+                            "Test connections from here",
+                            "See a website’s route",
+                            "Backups, alerts and updates",
+                            "Update this app",
+                        ],
+                    )
+                    if choice is None:
+                        return
+                    focus, action, value = choice, HOME[choice][0], None
+                if action in ("local", "give", "devices") and not (
+                    saved.get("a") and saved.get("b")
+                ):
+                    next_step = screen.choose(
+                        "Set up your two servers first",
+                        ["Set up my VPN", "Back"],
+                        "Have the IP address and login for each server ready. The wizard can also open an existing installation.",
+                        section="First use",
+                    )
+                    if next_step != 0:
+                        action, value = "home", None
+                        continue
+                    action, value = "setup", None
+                if action == "local":
+                    connect_computer(screen, perform)
+                elif action == "give":
+                    give_access(screen, perform)
+                elif action in ("devices", "open-device"):
+                    devices(screen, perform, value["name"] if value else None)
+                elif action == "device-action":
+                    row, command = value
+                    device_action(screen, perform, row, command)
+                elif action == "lookup-devices":
+                    screen.heading("Searching devices on B", "Find")
+                    rows = perform("devices")
+                    find(screen, perform, query=value, rows=rows)
+                elif action == "bulk":
                     names = batch_input(screen)
                     if names and confirm_batch(screen, names):
                         batch_results(screen, perform, names)
-                elif action == 0:
-                    create_one(screen, perform)
-                else:
-                    browse_devices(screen, perform, revoke=action == 2)
-            except KeyboardInterrupt:
-                if action == 4:
-                    message = "Setup interrupted. Choose Set up my VPN on two servers to continue."
-                elif action == 3:
-                    message = "Interrupted. You can rerun a batch to reopen completed profiles."
-                else:
-                    message = "Cancelled."
-                screen.note("\n" + message, "33")
-                input("  Press Enter to return. ")
-            except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-                screen.note(f"\nError: {exc}", "31;1")
-                input("  Press Enter to return. ")
+                elif action == "setup":
+                    if setup(screen, perform, setup_defaults, draft() if draft else None):
+                        focus = 0
+                elif action == "check":
+                    diagnostic_flow(screen, perform)
+                elif action == "route":
+                    destination = screen.ask(
+                        "Which exit does a website use?",
+                        description="Enter a website or an IP address.",
+                    )
+                    if destination:
+                        read_report(
+                            screen,
+                            "Website route",
+                            perform("route", device=destination.strip()),
+                        )
+                elif action == "maintenance":
+                    maintenance(screen, perform)
+                elif action in ("backup-create", "backup-restore"):
+                    backup(screen, perform, 0 if action == "backup-create" else 1)
+                elif action == "alerts":
+                    from maintenance_ui import server_alerts
+
+                    server_alerts(screen, perform)
+                elif action == "update-servers":
+                    updates(screen, perform)
+                elif action == "update-app":
+                    app_updates(screen, perform("app-state"))
+            except Navigate as jump:
+                action, value = jump.action, jump.device
+                continue
+            except (
+                KeyboardInterrupt,
+                ValueError,
+                OSError,
+                RuntimeError,
+                subprocess.CalledProcessError,
+            ) as exc:
+                message = (
+                    str(exc)
+                    if not isinstance(exc, KeyboardInterrupt)
+                    else "You can return to this task from Home."
+                )
+                try:
+                    screen.choose(
+                        "Interrupted"
+                        if isinstance(exc, KeyboardInterrupt)
+                        else "Action needs attention",
+                        ["Back"],
+                        message,
+                    )
+                except Navigate as jump:
+                    action, value = jump.action, jump.device
+                    continue
+            action, value = "home", None

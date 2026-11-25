@@ -1,18 +1,17 @@
 """Guest profiles, shared by the terminal UI and unattended commands."""
 
-from dataclasses import dataclass
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from configs import kv
 from controller import make_private_subdir
 from guest_node import label
 from profiles import private
-
 
 # The largest guest subnet allocated by guest_node.select_pool is a /25.
 MAX_DEVICES = 126
@@ -73,6 +72,21 @@ class ProfileResult:
     path: Optional[Path] = None
     reopened: bool = False
     error: str = ""
+    public: str = ""
+
+
+def sharing_path(profile):
+    name = label(profile.name)
+    if re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9]", name, re.I):
+        name = "_" + name
+    return profile.path.parent / "sharing" / (name + ".conf")
+
+
+def export_for_sharing(profile):
+    path = sharing_path(profile)
+    make_private_subdir(path.parent)
+    private(path, profile.path.read_text(encoding="utf8"))
+    return path
 
 
 @dataclass
@@ -117,6 +131,21 @@ class GuestAccess:
     def devices(self):
         return self.request("list")["names"]
 
+    def inventory(self):
+        rows = self.request("inventory")["devices"]
+        for row in rows:
+            keys = self.keyfile(row["name"])
+            local = json.loads(keys.read_text(encoding="utf-8")) if keys.is_file() else {}
+            row["local"] = local.get("public") == row["public"]
+            if row["local"]:
+                last = max(local.get("last_observed", 0), local.get("first_observed", 0))
+                if (row["seen"] or 0) > last:
+                    local["last_observed"] = row["seen"]
+                    private(keys, json.dumps(local))
+                elif last:
+                    row["seen"] = last
+        return rows
+
     def keyfile(self, name):
         return (
             self.store / "keys" / (hashlib.sha256(name.casefold().encode()).hexdigest() + ".json")
@@ -128,9 +157,11 @@ class GuestAccess:
             folder = "_" + folder
         return self.store / "profiles" / folder / "VPN.conf"
 
-    def issue(self, name, plan):
+    def issue(self, name, plan, *, expected=None):
         keys = self.keyfile(name)
         active = self.request("get", name)["public"]
+        if expected is not None and active != expected:
+            raise ValueError("This profile changed or was revoked. Refresh Devices.")
         if active:
             local = json.loads(keys.read_text(encoding="utf-8")) if keys.is_file() else None
             if not local or local["public"] != active:
@@ -142,12 +173,17 @@ class GuestAccess:
             local = {**self.request("keygen", name), "name": name}
             private(keys, json.dumps(local))
         guest = self.request(
-            "share", name, public=local["public"], exit=plan["b4"], port=plan["budp"]
+            "share",
+            name,
+            public=local["public"],
+            exit=plan["b4"],
+            port=plan["budp"],
+            must_exist=expected is not None,
         )
         file = self.profile(guest["name"])
         make_private_subdir(file.parent)
         private(file, guest_profile(f"{plan['a4']}:{plan['audp']}", local["private"], guest))
-        return ProfileResult(guest["name"], file, reopened=bool(active))
+        return ProfileResult(guest["name"], file, reopened=bool(active), public=local["public"])
 
     def wait_for_handshake(self, name, timeout=90):
         import time
@@ -168,15 +204,21 @@ class GuestAccess:
                 return 0
             time.sleep(2)
 
-    def revoke(self, name):
+    def revoke(self, name, *, expected=None):
         keys = self.keyfile(name)
         active = self.request("get", name)["public"]
+        if expected is not None and active != expected:
+            raise ValueError("This profile changed. Refresh Devices before revoking access.")
         result = self.request("revoke", name, public=active)
         if keys.is_file():
             local = json.loads(keys.read_text(encoding="utf-8"))
             file = self.profile(local["name"])
             for item in (file, file.parent / "Scan.html", file.parent / "Access.vpn"):
                 item.unlink(missing_ok=True)
+            shared = sharing_path(ProfileResult(local["name"], file))
+            shared.unlink(missing_ok=True)
+            if shared.parent.is_dir() and not any(shared.parent.iterdir()):
+                shared.parent.rmdir()
             if file.parent.is_dir() and not any(file.parent.iterdir()):
                 file.parent.rmdir()
             keys.unlink()

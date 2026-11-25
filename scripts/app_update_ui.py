@@ -2,7 +2,6 @@
 
 import shutil
 import subprocess
-from getpass import getpass
 
 from app_release import REPO, AccessRequired, GitHub, credential, version_number
 from app_update import AppUpdates, base_version
@@ -25,8 +24,11 @@ def authentication(screen):
     if choice is None or choice >= len(actions):
         return None
     if actions[choice].startswith("Use"):
-        return getpass(
-            "  GitHub token (hidden, used for this session only; Enter to go back) > "
+        return (
+            screen.ask(
+                "GitHub token", secret=True, description="Use a read-only token for this session."
+            )
+            or ""
         ).strip()
     result = subprocess.run(
         ["gh", "auth", "login", "--hostname", "github.com", "--web"], check=False

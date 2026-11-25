@@ -1,38 +1,58 @@
 """Local backup and server-maintenance screens."""
 
-from getpass import getpass
 from pathlib import Path
+
 from terminal_ui import read_report
 
 
-def entered_path(prompt):
-    text = input("  " + prompt + " > ").strip()
-    if not text:
-        return None
-    return Path(text.strip('"').strip("'")).expanduser()
+def backup(screen, perform, choice=None):
+    from forms import FieldError, form
 
-
-def backup(screen, perform):
-    choice = screen.choose(
-        "Move to another computer",
-        ["Create encrypted backup", "Restore encrypted backup", "Back"],
-        "Your server logins, owner profiles and issued guest keys travel together. Keep the password separately.",
-    )
+    if choice is None:
+        choice = screen.choose(
+            "Move to another computer",
+            ["Create encrypted backup", "Restore encrypted backup", "Back"],
+            "Keep the password separately from your encrypted backup.",
+        )
     if choice not in (0, 1):
         return
-    screen.heading("Create encrypted backup" if choice == 0 else "Restore encrypted backup")
-    path = entered_path("Backup file path (blank to go back)")
-    if path is None:
-        return
-    extra = None
+    title = "Create encrypted backup" if choice == 0 else "Restore encrypted backup"
+    fields = {"path": "Backup file path"}
     if choice == 0:
-        extra = entered_path("External owner profiles folder, if any (Enter to skip)")
-    password = getpass("  Backup password > ")
-    if choice == 0 and password != getpass("  Repeat password > "):
-        raise ValueError("Passwords differ. Try again.")
-    count = perform(
-        "backup-export" if choice == 0 else "backup-restore", device=(path, password, extra)
-    )
+        fields["extra"] = "External profiles folder (optional)"
+    fields["password"] = "Backup password"
+    if choice == 0:
+        fields["repeat"] = "Repeat password"
+    data = dict(screen.drafts.get(title, {}))
+
+    def validate():
+        if not data.get("path", "").strip():
+            raise FieldError("path", "Enter the backup file path.")
+        if not data.get("password"):
+            raise FieldError("password", "Enter the backup password.")
+        if choice == 0 and data.get("repeat") != data["password"]:
+            raise FieldError("repeat", "The two passwords differ.")
+
+    try:
+        if not form(
+            screen,
+            title,
+            fields,
+            data,
+            validate=validate,
+            secret={"password", "repeat"},
+            submit=title,
+        ):
+            return
+        path = Path(data["path"].strip().strip('"').strip("'")).expanduser()
+        extra = data.get("extra", "").strip().strip('"').strip("'")
+        count = perform(
+            "backup-export" if choice == 0 else "backup-restore",
+            device=(path, data["password"], Path(extra).expanduser() if extra else None),
+        )
+    finally:
+        screen.drafts[title] = {k: v for k, v in data.items() if k in ("path", "extra")}
+    screen.drafts.pop(title, None)
     screen.choose(
         "Backup saved" if choice == 0 else "Restore complete", ["Back"], f"{count} files · {path}"
     )
@@ -55,24 +75,33 @@ def maintenance(screen, perform):
         if section == 0:
             backup(screen, perform)
         elif section == 1:
-            info = perform("alerts", device=("status",))
-            choice = screen.choose(
-                "Server alerts",
-                ["Enable or change alerts", "Disable alerts", "Back"],
-                info,
-                initial=2,
-            )
-            if choice == 0:
-                screen.heading("Enable server alerts")
-                screen.note(
-                    "After three failed checks, record an incident. Record recovery when healthy again. Checks run every minute on the servers."
-                )
-                url = getpass("  HTTPS webhook URL (Enter for server log only) > ").strip()
-                screen.choose("Server alerts", ["Back"], perform("alerts", device=("enable", url)))
-            elif choice == 1:
-                screen.choose("Server alerts", ["Back"], perform("alerts", device=("disable",)))
+            server_alerts(screen, perform)
         elif section == 2:
             updates(screen, perform)
+
+
+def server_alerts(screen, perform):
+    info = perform("alerts", device=("status",))
+    choice = screen.choose(
+        "Server alerts",
+        ["Enable or change alerts", "Disable alerts", "Back"],
+        info,
+        initial=2,
+    )
+    if choice == 0:
+        screen.heading("Enable server alerts")
+        screen.note(
+            "After three failed checks, record an incident. Record recovery when healthy again. Checks run every minute on the servers."
+        )
+        url = screen.ask(
+            "HTTPS webhook URL", secret=True, description="Leave blank for the server log only."
+        )
+        if url is None:
+            return
+        url = url.strip()
+        screen.choose("Server alerts", ["Back"], perform("alerts", device=("enable", url)))
+    elif choice == 1:
+        screen.choose("Server alerts", ["Back"], perform("alerts", device=("disable",)))
 
 
 def updates(screen, perform):

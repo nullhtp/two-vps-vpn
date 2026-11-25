@@ -1,12 +1,12 @@
 """Drive the real Windows console input queue in an isolated CI console window."""
 
 import ctypes
-from ctypes import wintypes
 import msvcrt
 import os
-from pathlib import Path
 import runpy
 import sys
+from ctypes import wintypes
+from pathlib import Path
 
 
 class KeyEvent(ctypes.Structure):
@@ -49,6 +49,31 @@ def main():
     with terminal_display() as ansi:
         assert ansi
         assert Screen(ansi).choose("Devices", ["Alex", "Ира"], searchable=True) == 1
+    from ctypes import wintypes as W
+
+    from terminal_events import Mouse, input_mode, read_key
+    from windows_input import Record, handle, kernel
+
+    rec = Record()
+    rec.kind = 2
+    rec.data.mouse.pos.x, rec.data.mouse.pos.y = 4, 5
+    rec.data.mouse.buttons = 1
+    with input_mode(True):
+        written = W.DWORD()
+        assert kernel.WriteConsoleInputW(
+            handle(sys.stdin), ctypes.byref(rec), 1, ctypes.byref(written)
+        )
+        click = read_key()
+        assert isinstance(click, Mouse) and click.action == "click"
+        rec.kind = 1
+        rec.data.key.down = True
+        rec.data.key.repeat = 1
+        rec.data.key.vk = 9
+        rec.data.key.mod = 0x10
+        assert kernel.WriteConsoleInputW(
+            handle(sys.stdin), ctypes.byref(rec), 1, ctypes.byref(written)
+        )
+        assert read_key() == "backtab"
     type_in_console([(0x51, "q")])
     sys.argv = ["vpn", "access", "--state-dir", sys.argv[1]]
     runpy.run_path("vpn", run_name="__main__")

@@ -59,7 +59,7 @@ def home_view(saved, checks, system=None):
         checks.get(k, {}).get("ok") is False for k in ("servers", "connection")
     ):
         primary = 5
-    title = {0: "Connect a device", 4: "Set up my VPN", 5: "Fix connection"}[primary]
+    title = {0: "Connect this computer", 4: "Set up my VPN", 5: "Fix connection"}[primary]
     lines = []
     if configured:
         lines.append(

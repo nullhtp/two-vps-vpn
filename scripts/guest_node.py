@@ -293,6 +293,27 @@ class Guests:
 
     def process(self, req):
         action = req["action"]
+        if action == "inventory":
+            try:
+                stamps = dict(
+                    line.split()
+                    for line in capture(
+                        self.awg, "show", self.iface, "latest-handshakes"
+                    ).splitlines()
+                )
+            except RuntimeError:
+                stamps = None
+            return {
+                "devices": [
+                    {
+                        "name": row["name"],
+                        "public": row["public"],
+                        "seen": int(stamps.get(row["public"], 0)) if stamps is not None else None,
+                    }
+                    for row in sorted(self.records.values(), key=lambda r: r["name"].casefold())
+                    if "ip" in row
+                ]
+            }
         if action == "list":
             return {
                 "names": sorted(
@@ -318,6 +339,8 @@ class Guests:
                 "private": private,
                 "public": key(capture(self.awg, "pubkey", data=private + "\n")),
             }
+        if req.get("must_exist") and (not active or item["public"] != req.get("public")):
+            raise ValueError("This profile changed or was revoked. Refresh Devices.")
         live = self.live()
         if action == "revoke":
             if item:

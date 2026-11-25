@@ -1,13 +1,42 @@
 """Keyboard navigation and terminal-sized layouts for VPN Access."""
 
-import codecs
-from contextlib import contextmanager
-from dataclasses import dataclass
 import os
+import re
 import shutil
 import sys
-import time
 import unicodedata
+from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import wraps
+
+from terminal_events import Mouse, Paste, input_mode, read_key
+
+
+def interactive(func):
+    @wraps(func)
+    def session(screen, *args, **kwargs):
+        if screen.in_input or not screen.ansi:
+            return func(screen, *args, **kwargs)
+        with input_mode(True):
+            screen.in_input = True
+            try:
+                return func(screen, *args, **kwargs)
+            finally:
+                screen.in_input = False
+
+    return session
+
+
+class Navigate(Exception):
+    def __init__(self, action, device=None):
+        self.action = action
+        self.device = device
+
+
+@dataclass
+class PanelChoice:
+    item: int
+    action: str
 
 
 @contextmanager
@@ -35,80 +64,6 @@ def terminal_display():
             print("\x1b[0m\x1b[?25h\x1b[?1049l", end="", flush=True)
         if original is not None:
             kernel.SetConsoleMode(handle, original)
-
-
-def read_key():
-    """Read one key or notify the menu when the terminal changes size."""
-    size = shutil.get_terminal_size()
-    if os.name == "nt":
-        import msvcrt
-
-        while not msvcrt.kbhit():
-            if shutil.get_terminal_size() != size:
-                return "resize"
-            time.sleep(0.08)
-        key = msvcrt.getwch()
-        if key in ("\x00", "\xe0"):
-            return {
-                "H": "up",
-                "P": "down",
-                "G": "home",
-                "O": "end",
-                "I": "pageup",
-                "Q": "pagedown",
-            }.get(msvcrt.getwch(), "")
-        if "\ud800" <= key <= "\udbff":
-            tail = msvcrt.getwch()
-            if "\udc00" <= tail <= "\udfff":
-                return chr(0x10000 + ((ord(key) - 0xD800) << 10) + ord(tail) - 0xDC00)
-            return ""
-        return key
-
-    import select
-    import termios
-    import tty
-
-    fd = sys.stdin.fileno()
-    mode = termios.tcgetattr(fd)
-    try:
-        tty.setcbreak(fd, termios.TCSANOW)
-        while not select.select([fd], [], [], 0.2)[0]:
-            if shutil.get_terminal_size() != size:
-                return "resize"
-        first = os.read(fd, 1)
-        if not first:
-            raise EOFError
-        if first == b"\x1b" and select.select([fd], [], [], 0.06)[0]:
-            seq = os.read(fd, 1)
-            if seq in (b"[", b"O"):
-                while len(seq) < 8 and select.select([fd], [], [], 0.06)[0]:
-                    byte = os.read(fd, 1)
-                    seq += byte
-                    if not byte or 64 <= byte[0] <= 126:
-                        break
-            return {
-                b"[A": "up",
-                b"[B": "down",
-                b"OA": "up",
-                b"OB": "down",
-                b"[H": "home",
-                b"[F": "end",
-                b"OH": "home",
-                b"OF": "end",
-                b"[1~": "home",
-                b"[4~": "end",
-                b"[5~": "pageup",
-                b"[6~": "pagedown",
-            }.get(seq, "")
-        # Read a complete character so filtering also works with non-Latin names.
-        decoder = codecs.getincrementaldecoder(sys.stdin.encoding or "utf-8")(errors="replace")
-        key = decoder.decode(first)
-        while not key and select.select([fd], [], [], 0.1)[0]:
-            more = os.read(fd, 1)
-            key = decoder.decode(more, final=not more)
-        return key
-    finally:
-        termios.tcsetattr(fd, termios.TCSANOW, mode)
 
 
 def cell_width(char):
@@ -172,11 +127,18 @@ class Menu:
     back: str
     hints: tuple
     groups: dict
+    kind: str = "menu"
 
 
 class Screen:
     def __init__(self, ansi):
         self.ansi = ansi
+        self.in_input = False
+        self.finder = None
+        self.finding = False
+        self.drafts = {}
+        self.hits = {}
+        self.find_hit = None
         self.color = ansi and "NO_COLOR" not in os.environ
 
     def style(self, text, code):
@@ -184,7 +146,7 @@ class Screen:
 
     def dimensions(self):
         columns, rows = shutil.get_terminal_size()
-        return min(92, max(1, (columns or 80) - 1)), max(1, rows or 24)
+        return min(116, max(1, (columns or 80) - 1)), max(1, rows or 24)
 
     def header(self, title, section, step, cols, height):
         if height < 8:
@@ -224,14 +186,21 @@ class Screen:
     def footer(self, menu, searching, visible, cols, height):
         if not self.ansi or height < 3:
             return []
+        back_hint = "Esc " + menu.back if menu.kind in ("field", "find") else "Esc/Q " + menu.back
         if height < 6:
-            hint = "Esc Clear" if searching else "Esc/Q " + menu.back
+            hint = "Esc Clear" if searching else back_hint
             return [self.style(clip("Enter Select  " + hint, cols), "36")]
-        footer = ["↑↓ Move", "Enter Select"]
+        footer = (
+            ["Tab Next", "Shift+Tab Previous", "Enter Continue"]
+            if menu.kind == "field"
+            else ["↑↓ Move", "Enter Select"]
+        )
+        if self.finder and not self.finding:
+            footer.append("Ctrl+K Find…" if cols >= 34 else "Find…")
         if menu.searchable:
             footer.append("Esc Clear" if searching else "/ Search")
         if not searching:
-            footer.append("Esc/Q " + menu.back)
+            footer.append(back_hint)
         elif not visible:
             footer = ["Backspace Edit", "Esc Clear"]
         if cols < 47:
@@ -247,8 +216,10 @@ class Screen:
             foot.insert(0, self.style("─" * cols, "2"))
         return foot
 
-    def menu_frame(self, menu, visible, index, query, searching):
+    def menu_frame(self, menu, visible, index, query, searching, columns=None):
         cols, height = self.dimensions()
+        cols = columns or cols
+        self.hits = {}
         margin = "  " if cols >= 40 else ""
         cols -= len(margin)
         header = (
@@ -260,7 +231,14 @@ class Screen:
             if searching or query:
                 meta = [
                     "Search  "
-                    + (query or "Type a device name")
+                    + (
+                        query
+                        or (
+                            "Type an action or device"
+                            if menu.kind == "find"
+                            else "Type a device name"
+                        )
+                    )
                     + f"   ·   {len(visible)}/{len(menu.items)}"
                 ]
             else:
@@ -310,6 +288,7 @@ class Screen:
                 row = left + (hint if selected else self.style(hint, "2"))
             if selected:
                 row = self.style(row + " " * max(0, cols - width(row)), "1;7")
+            self.hits[len(lines) + 1] = pos
             lines.append(row)
         if not visible:
             lines.append(clip("No matches. Try a shorter name.", cols))
@@ -321,6 +300,48 @@ class Screen:
         lines += foot
         return [margin + line for line in lines], rows
 
+    def draw(self, lines):
+        self.find_hit = None
+        for n, line in enumerate(lines, 1):
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            match = re.search(r"(?:Ctrl\+K )?Find…", plain)
+            if match:
+                left = width(plain[: match.start()]) + 1
+                self.find_hit = n, left, left + width(match.group()) - 1
+        if self.ansi:
+            sys.stdout.write(
+                "\x1b[?25l\x1b[H" + "\n".join("\x1b[2K" + line for line in lines) + "\x1b[J"
+            )
+            sys.stdout.flush()
+        else:
+            print("\n" + "\n".join(lines))
+
+    def key(self):
+        key = read_key()
+        if key == "\x03":
+            raise KeyboardInterrupt
+        if isinstance(key, Mouse) and key.action == "click" and self.find_hit:
+            y, left, right = self.find_hit
+            if key.y == y and left <= key.x <= right:
+                key = "\x0b"
+        if key == "\x0b" and self.finder and not self.finding:
+            self.finder()
+            return "resize"
+        return key
+
+    def ask(self, title, default="", *, secret=False, multiline=False, description=""):
+        from forms import ask
+
+        return ask(
+            self,
+            title,
+            default,
+            secret=secret,
+            multiline=multiline,
+            description=description,
+        )
+
+    @interactive
     def choose(
         self,
         title,
@@ -336,52 +357,141 @@ class Screen:
         groups=None,
         cursor=None,
         shortcuts=None,
+        panel=None,
+        start_search=False,
+        keywords=None,
+        always=None,
     ):
-        menu = Menu(title, items, description, section, step, searchable, back, hints, groups or {})
+        menu = Menu(
+            title,
+            items,
+            description,
+            section,
+            step,
+            searchable,
+            back,
+            hints,
+            groups or {},
+            "find" if start_search else "menu",
+        )
         query = cursor.query if cursor else ""
-        searching = bool(query) and self.ansi
-        index = None
+        searching = start_search or bool(query) and self.ansi
+        index, right_focus = None, None
         while True:
-            visible = [i for i, item in enumerate(items) if query.casefold() in item.casefold()]
+            cols, height = self.dimensions()
+            tokens = query.casefold().split()
+            visible = [
+                i
+                for i, item in enumerate(items)
+                if all(t in (keywords[i] if keywords else item).casefold() for t in tokens)
+            ]
+            if always is not None and always not in visible:
+                visible.append(always)
             if index is None:
                 selected = cursor.item if cursor else initial
                 index = visible.index(selected) if selected in visible else 0
-            lines, rows = self.menu_frame(menu, visible, index, query, searching)
-            if self.ansi:
-                # Paint a single frame and clear left-over rows after filtering or resizing.
-                sys.stdout.write(
-                    "\x1b[?25l\x1b[H" + "\n".join("\x1b[2K" + line for line in lines) + "\x1b[J"
-                )
-                sys.stdout.flush()
-                try:
-                    key = read_key()
-                finally:
-                    print("\x1b[?25h", end="", flush=True)
+            index = max(0, min(index, len(visible) - 1))
+            if cursor:
+                cursor.query = query
+                if visible:
+                    cursor.item = visible[index]
+            split = (
+                cols // 2
+                if self.ansi and panel and visible and cols >= 76 and height >= 16
+                else None
+            )
+            lines, rows = self.menu_frame(menu, visible, index, query, searching, split)
+            action_hits, actions = {}, []
+            if split:
+                details, actions = panel(visible[index])
+                if right_focus is not None:
+                    right_focus = min(right_focus, len(actions) - 1)
+                right = [self.style(clip(items[visible[index]], cols - split - 4), "1;36")]
+                right += wrap(details, cols - split - 4) + [""]
+                start = min(3, max(0, height - len(actions) - len(right) - 1))
+                right = right[: max(1, height - start - len(actions))]
+                for n, action in enumerate(actions):
+                    action_hits[start + len(right) + 1] = n
+                    right.append(
+                        self.style(
+                            ("› " if n == right_focus else "  ") + action,
+                            "1;7" if n == right_focus else "36",
+                        )
+                    )
+                for y, content in enumerate(right, start):
+                    if y < len(lines):
+                        used = width(re.sub(r"\x1b\[[0-9;]*m", "", lines[y]))
+                        lines[y] += " " * max(0, split - used) + " │ " + content
             else:
-                print("\n" + "\n".join(lines))
-                hint = ", /name to search" if searchable else ""
-                key = input(f"Number{hint}, Enter to select, Q to {back.lower()} > ").strip()
-            if key == "resize":
+                right_focus = None
+            self.draw(lines)
+            if self.ansi:
+                key = self.key()
+            else:
+                hint = ", /text to search" if searchable else ""
+                key = input(
+                    f"Number{hint}, Enter to select, Q to {back.lower()}, :find to search actions > "
+                ).strip()
+                if key == ":find" and self.finder and not self.finding:
+                    self.finder()
+                    continue
+            if isinstance(key, Paste):
+                if searchable:
+                    query = (query + " ".join(key.value.split()))[:160]
+                    searching, index = True, 0
                 continue
-            if key == "\x03":
-                raise KeyboardInterrupt
-            if searching:
+            if isinstance(key, Mouse):
+                if key.action != "click":
+                    index += -3 if key.action == "wheelup" else 3
+                    continue
+                if split and key.x > split:
+                    if key.y in action_hits:
+                        return PanelChoice(visible[index], actions[action_hits[key.y]])
+                    continue
+                if key.y not in self.hits:
+                    continue
+                index = self.hits[key.y]
+                if cursor:
+                    cursor.item = visible[index]
+                if split:
+                    right_focus = None
+                    continue
+                return visible[index]
+            if key in ("resize", "") and self.ansi:
+                continue
+            if right_focus is not None:
+                if key in ("left", "\x1b"):
+                    right_focus = None
+                    continue
+                if key in ("up", "down", "\t", "backtab"):
+                    shift = -1 if key in ("up", "backtab") else 1
+                    next_action = right_focus + shift
+                    right_focus = next_action if 0 <= next_action < len(actions) else None
+                    continue
+                if key in ("\r", "\n"):
+                    return PanelChoice(visible[index], actions[right_focus])
+            if searching and self.ansi:
                 if key == "\x1b":
+                    if start_search:
+                        return None
                     searching, query, index = False, "", 0
                     continue
                 if key in ("\b", "\x7f"):
                     query, index = query[:-1], 0
                     continue
                 if len(key) == 1 and key.isprintable():
-                    query, index = query + key, 0
+                    query, index = (query + key)[:160], 0
                     continue
-            elif searchable and (key == "/" or not self.ansi and key.startswith("/")):
+            if searchable and (key == "/" or not self.ansi and key.startswith("/")):
                 query = "" if self.ansi else key[1:].strip()
                 searching, index = self.ansi, 0
                 continue
             command = key.lower()
             if command in ("q", "0", "\x1b", "\x04"):
                 return None
+            if split and command in ("right", "\t", "backtab", "\r", "\n"):
+                right_focus = len(actions) - 1 if command == "backtab" else 0
+                continue
             moves = {
                 "up": -1,
                 "down": 1,
@@ -391,9 +501,14 @@ class Screen:
                 "pagedown": rows,
                 "home": -len(visible),
                 "end": len(visible),
+                "\t": 1,
+                "backtab": -1,
             }
             if command in moves:
-                index = max(0, min(len(visible) - 1, index + moves[command]))
+                if command in ("\t", "backtab") and visible:
+                    index = (index + moves[command]) % len(visible)
+                else:
+                    index = max(0, min(len(visible) - 1, index + moves[command]))
                 continue
             if shortcuts and command in shortcuts:
                 return shortcuts[command]
@@ -420,7 +535,7 @@ def read_report(screen, title, text, confirm=None):
             screen.heading(title)
             print(text, flush=True)
             return (
-                input(f"  {confirm}? Type YES to confirm, or press Enter to go back > ").strip()
+                input(f"  Type YES to {confirm.lower()}, or press Enter to go back > ").strip()
                 == "YES"
             )
         lines = wrap(text, max(9, cols - 4))

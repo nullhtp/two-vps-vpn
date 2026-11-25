@@ -247,11 +247,15 @@ def execute(args, ask, root, last, hosts, progress=None):
 
         access = GuestAccess(b, info_b, root)
         return lookup(b, access.layout, args.device or ask("Website or IP address"), root)
-    if args.command in ("users", "revoke", "handshake"):
+    if args.command in ("users", "devices", "revoke", "revoke-device", "handshake"):
         info_b = discover(b, via=a)
         access = GuestAccess(b, info_b, root)
         if args.command == "handshake":
             return access.wait_for_handshake(args.device)
+        if args.command == "devices":
+            return access.inventory()
+        if args.command == "revoke-device":
+            return access.revoke(args.device["name"], expected=args.device["public"])
         result = access.devices() if args.command == "users" else access.revoke(args.device)
         private(root / "hosts.json", json.dumps(last))
         return result
@@ -342,11 +346,16 @@ def execute(args, ask, root, last, hosts, progress=None):
     else:
         info_a, info_b, p, layout, known, flags, pair = inspect()
     folder = root / pair
+    if guided:
+        args.computer_plan = p
     args.installed = known
     if not known:
         if args.command in (
             "share",
             "share-batch",
+            "existing-device",
+            "export-device",
+            "this-computer",
             "diagnose",
             "route",
             "alerts",
@@ -362,13 +371,32 @@ def execute(args, ask, root, last, hosts, progress=None):
             if args.command == "check":
                 raise RuntimeError("Open VPN Access and choose Set up my VPN on two servers.")
             return
-    if args.command in ("share", "share-batch"):
+    if args.command == "this-computer":
+        profiles = owner_folder(root, pair, args.profiles_dir)
+        if not (profiles / "A-AmneziaVPN.conf").is_file():
+            selected = ask("Folder containing this pair's A-AmneziaVPN.conf (Enter to go back)")
+            if not selected:
+                return None
+            profiles = Path(selected.strip('"')).expanduser().resolve()
+        verify_endpoint(profiles, p, "udp")
+        remember_folder(root, pair, profiles, p)
+        remember_computer(root, last, pair, p)
+        return profiles / "A-AmneziaVPN.conf"
+    if args.command in ("share", "share-batch", "existing-device", "export-device"):
         if layout == "new" and not (info_a["complete"] and info_b["complete"]):
             raise ValueError("Finish installing the VPN on this pair before issuing profiles.")
         access = GuestAccess(b, info_b, root)
         private(root / "hosts.json", json.dumps(last))
         if args.command == "share":
             return access.issue(args.device, p)
+        if args.command in ("existing-device", "export-device"):
+            row = args.device
+            profile = access.issue(row["name"], p, expected=row["public"])
+            if args.command == "export-device":
+                from guests import export_for_sharing
+
+                return export_for_sharing(profile)
+            return profile
         return access.issue_batch(args.devices, p, progress)
     if args.command in ("alerts", "update", "versions", "alerts-status"):
         from maintenance import alerts, deployment
@@ -439,6 +467,8 @@ def execute(args, ask, root, last, hosts, progress=None):
         checked = int(time.time())
         for row in rows:
             row.update(versions=versions, checked=checked)
+        if all(row["ok"] for row in rows):
+            remember_computer(root, last, pair, p)
         if args.profiles_dir and all(row["ok"] for row in rows):
             remember_folder(root, pair, profiles, p)
         print(report(rows), flush=True)
@@ -676,6 +706,81 @@ def execute(args, ask, root, last, hosts, progress=None):
     print("To connect with AmneziaVPN, import", profiles / "A-AmneziaVPN.conf", flush=True)
 
 
+def remember_computer(root, hosts, pair, plan):
+    from home import pair_file
+
+    folder = root / "this-computer"
+    make_private_subdir(folder)
+    private(
+        folder / pair_file(root, hosts).name,
+        json.dumps({"pair": pair, "a4": plan["a4"], "audp": plan["audp"]}),
+    )
+
+
+def cached_computer(root, hosts):
+    import re
+
+    from home import pair_file
+
+    try:
+        record = json.loads(
+            (root / "this-computer" / pair_file(root, hosts).name).read_text(encoding="utf8")
+        )
+        if not re.fullmatch(r"[0-9a-f]{18}", record["pair"]):
+            return None
+        folder = owner_folder(root, record["pair"])
+        verify_endpoint(folder, record, "udp")
+        return folder / "A-AmneziaVPN.conf"
+    except (OSError, ValueError, TypeError, KeyError, CheckIssue):
+        return None
+
+
+def device_index(root, hosts):
+    from home import pair_file
+
+    return root / "device-index" / pair_file(root, hosts).name
+
+
+def cached_devices(root, hosts):
+    try:
+        data = json.loads(device_index(root, hosts).read_text(encoding="utf8"))
+        return [
+            r
+            for r in data
+            if isinstance(r, dict)
+            and label(r["name"]) == r["name"]
+            and isinstance(r["public"], str)
+            and type(r["local"]) is bool
+        ]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def update_device_index(root, hosts, operation, device, result):
+    path = device_index(root, hosts)
+    if operation == "devices":
+        rows = result
+    else:
+        rows = {r["name"].casefold(): r for r in cached_devices(root, hosts)}
+        if operation in ("revoke", "revoke-device"):
+            name = device if operation == "revoke" else device["name"]
+            rows.pop(name.casefold(), None)
+        else:
+            for profile in result.rows if operation == "share-batch" else [result]:
+                if profile.path and profile.public:
+                    key = profile.name.casefold()
+                    old = rows.get(key, {})
+                    rows[key] = dict(
+                        name=profile.name,
+                        public=profile.public,
+                        local=True,
+                        seen=old.get("seen") if old.get("public") == profile.public else None,
+                    )
+        rows = list(rows.values())
+    make_private_subdir(path.parent)
+    private(path, json.dumps(rows))
+
+
 def main():
     args = arguments()
     os.umask(0o077)
@@ -684,7 +789,20 @@ def main():
         raise ValueError("Choose a state folder outside the repository.")
     batch = args.non_interactive or not sys.stdin.isatty()
 
+    screen_for_prompts = None
+
+    def bind_screen(screen):
+        nonlocal screen_for_prompts
+        screen_for_prompts = screen
+
     def ask(question):
+        if screen_for_prompts is not None:
+            from terminal_ui import Navigate
+
+            value = screen_for_prompts.ask(question)
+            if value is None:
+                raise Navigate("home")
+            return value.strip()
         if batch:
             raise ValueError(
                 question + ". Supply the command options or run in an interactive terminal."
@@ -720,6 +838,12 @@ def main():
         def perform(
             command, device=None, devices=None, progress=None, connection=None, review=None
         ):
+            if command == "cached-devices":
+                return cached_devices(root, selected_hosts())
+            if command == "this-computer" and not args.profiles_dir:
+                local = cached_computer(root, selected_hosts())
+                if local:
+                    return local
             if command == "app-state":
                 return root
             if command in ("backup-export", "backup-restore"):
@@ -752,6 +876,7 @@ def main():
             saved,
             last_check=lambda: read_check(root, saved),
             draft=lambda: read_draft(root),
+            on_screen=bind_screen,
         )
     if args.command in ("share", "revoke"):
         args.device = label(args.device or ask("Device name (e.g. Alex Phone)"))
@@ -861,6 +986,14 @@ def run_command(args, root, batch, ask, progress):
             args.review.checkpoint = checkpoint
         try:
             result = execute(args, ask, root, names, hosts, progress)
+            if operation in (
+                "devices",
+                "share",
+                "share-batch",
+                "revoke",
+                "revoke-device",
+            ):
+                update_device_index(root, names, operation, args.device, result)
             if operation == "setup":
                 draft_path.unlink(missing_ok=True)
             if operation == "diagnose":
@@ -873,6 +1006,7 @@ def run_command(args, root, batch, ask, progress):
                 record_check(root, names, "servers", True)
                 if result.profiles:
                     record_check(root, names, "connection", True)
+                    remember_computer(root, names, args.identified_pair, args.computer_plan)
             elif (
                 operation == "rollback"
                 or operation == "status"
@@ -880,7 +1014,10 @@ def run_command(args, root, batch, ask, progress):
             ):
                 from home import pair_file
 
-                pair_file(root, names).unlink(missing_ok=True)
+                status_file = pair_file(root, names)
+                status_file.unlink(missing_ok=True)
+                (root / "this-computer" / status_file.name).unlink(missing_ok=True)
+                device_index(root, names).unlink(missing_ok=True)
                 record_check(root, names, "setup", False)
             elif operation in ("check", "status") and getattr(args, "installed", False):
                 record_check(root, names, "servers", True)

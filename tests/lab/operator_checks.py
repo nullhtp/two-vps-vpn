@@ -60,7 +60,14 @@ def check(folder):
         shutil.copy(guest.path, profiles / "A-AmneziaVPN.conf")
         amnezia(profiles, "A", bins, targets, False)
         assert access.wait_for_handshake("Lab guest", 5) > 0
-        assert access.revoke("Lab guest")
+        row = next(item for item in access.inventory() if item["name"] == "Lab guest")
+        assert row["seen"] > 0 and row["local"] and row["public"] == guest.public
+        from guests import export_for_sharing
+
+        shared = export_for_sharing(access.issue("Lab guest", p, expected=row["public"]))
+        assert shared.name == "Lab guest.conf" and shared.read_bytes() == guest.path.read_bytes()
+        assert access.revoke("Lab guest", expected=row["public"])
+        assert not shared.exists()
         print(
             "Authenticated guest, matching peer handshake, independent A/B route choices and both owner profiles verified.",
             flush=True,

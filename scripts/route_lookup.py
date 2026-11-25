@@ -102,13 +102,23 @@ def lookup(host, layout, value, root):
                 "The country database could not be read. Exit results below come from the server."
             )
     lines = [f"{name} · DNS and routes on B · DB-IP {month}"]
-    for row in rows:
-        dest = row["exit"]
-        lines.append(
-            f"{row['ip']}   {country.get(row['ip'], '—')}   "
-            + (f"Exit {dest}" if dest in ("A", "B") else dest)
-            + (" · " + row["reason"] if row.get("reason") else "")
-        )
+    for dest in dict.fromkeys(row["exit"] for row in rows):
+        lines.append("")
+        if dest in ("A", "B"):
+            route = "Device → A → B → A → Site" if dest == "A" else "Device → A → B → Site"
+            lines.extend([route, f"Main profile · VPN ends at B · Site sees {dest}"])
+        else:
+            lines.append(
+                "Main profile · Route unconfirmed"
+                if dest == "Unknown"
+                else "Special address · No public exit"
+            )
+        for row in (r for r in rows if r["exit"] == dest):
+            lines.append(
+                f"{row['ip']}   {country.get(row['ip'], '—')}   "
+                + (f"Exit {dest}" if dest in ("A", "B") else dest)
+                + (" · " + row["reason"] if row.get("reason") else "")
+            )
     if note:
         lines.append(note)
     return "\n".join(lines)
