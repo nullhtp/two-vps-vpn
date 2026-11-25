@@ -61,9 +61,10 @@ impl Stack {
             b: self.connect(Role::B)?,
         })
     }
-    pub fn plan(&self, sni: &str) -> Result<Deployment> {
+    pub fn plan(&self, sni: &str) -> Result<(Pair, Deployment)> {
         let mut pair = self.pair()?;
-        plan::discover(&mut pair.a, &mut pair.b, sni)
+        let deployment = plan::discover(&mut pair.a, &mut pair.b, sni)?;
+        Ok((pair, deployment))
     }
     pub fn group(&self) -> Result<Group> {
         Ok(store::load(&self.root().join("group.json"))?.unwrap_or(Group::Direct))
@@ -75,15 +76,14 @@ impl Stack {
     }
     pub fn install(
         &self,
-        sni: &str,
+        mut pair: Pair,
         image: Option<&Path>,
         checksum: Option<&str>,
         approved: &Deployment,
     ) -> Result<Vec<PathBuf>> {
         let image = Image::open(image, checksum)?;
         let _lock = self.store.lock()?;
-        let mut pair = self.pair()?;
-        let p = plan::discover(&mut pair.a, &mut pair.b, sni)?;
+        let p = plan::discover(&mut pair.a, &mut pair.b, &approved.sni)?;
         ensure!(
             &p == approved,
             "Server addresses or ports changed. Review the new plan before installing."

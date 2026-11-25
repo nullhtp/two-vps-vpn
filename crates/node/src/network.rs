@@ -55,7 +55,39 @@ impl Workers {
         anyhow::bail!("AmneziaWG interface {name} did not start")
     }
 }
-pub fn firewall(c: &NodeConfig, geo: &Countries) -> String {
+fn local_destinations(c: &NodeConfig) -> Result<String> {
+    use std::{collections::BTreeSet, net::IpAddr};
+    #[derive(serde::Deserialize)]
+    struct Interface {
+        addr_info: Vec<Address>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Address {
+        local: IpAddr,
+        broadcast: Option<IpAddr>,
+    }
+    let rows: Vec<Interface> =
+        serde_json::from_str(&output("ip", &["-j", "address", "show"], None)?)?;
+    let node = c.deployment.node(c.role);
+    let mut ips = BTreeSet::from([IpAddr::V4(node.v4), IpAddr::V6(node.v6)]);
+    for a in rows.into_iter().flat_map(|i| i.addr_info) {
+        ips.insert(a.local);
+        ips.extend(a.broadcast);
+    }
+    let mut rules = String::new();
+    for (family, ipv4) in [("ip", true), ("ip6", false)] {
+        let addresses = ips
+            .iter()
+            .filter(|ip| ip.is_ipv4() == ipv4)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        rules.push_str(&format!("  {family} daddr {{ {addresses} }} drop\n"));
+    }
+    Ok(rules)
+}
+
+fn firewall(c: &NodeConfig, geo: &Countries, local: &str) -> String {
     let peer = c.deployment.node(c.role.other()).v6;
     let (selection4, selection6, last) = if c.role == Role::A {
         ("return", "return", "meta mark set 0x6d12")
@@ -78,7 +110,7 @@ pub fn firewall(c: &NodeConfig, geo: &Countries) -> String {
  set ru4 {{ type ipv4_addr; flags interval; auto-merge; }}
  set ru6 {{ type ipv6_addr; flags interval; auto-merge; }}
  chain choose {{
-  fib daddr type {{ local, broadcast, multicast }} drop
+{local}
   ip daddr {{ 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,198.18.0.0/15,224.0.0.0/4,240.0.0.0/4 }} drop
   ip6 daddr != 2000::/3 drop
   ip daddr @ru4 counter {selection4}
@@ -123,7 +155,7 @@ pub fn firewall(c: &NodeConfig, geo: &Countries) -> String {
     nft
 }
 pub fn start(d: &Disk, c: &NodeConfig, id: &Identity, geo: &Countries) -> Result<Workers> {
-    let mut nft = firewall(c, geo);
+    let mut nft = firewall(c, geo, &local_destinations(c)?);
     if output("nft", &["list", "table", "inet", "vpn_access"], None).is_ok() {
         nft.insert_str(0, "delete table inet vpn_access\n");
     }

@@ -11,6 +11,7 @@ import datetime
 import hashlib
 import ipaddress
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -168,7 +169,7 @@ class Lab:
         nginx.write_text("""pid /tmp/nginx.pid;
 events {}
 http { access_log off; server {
- listen 443 ssl; listen [::]:443 ssl; ssl_protocols TLSv1.3;
+ listen 443 ssl http2; listen [::]:443 ssl http2; ssl_protocols TLSv1.3;
  ssl_certificate /tmp/cert.pem; ssl_certificate_key /tmp/tls.key;
  location / { default_type text/plain; return 200 "$remote_addr"; }
 }}
@@ -250,6 +251,27 @@ http { access_log off; server {
                 "cat >/var/lib/vpn-access/countries.json",
                 data=json.dumps(country).encode(),
             )
+            if role == "a":
+                # An independently managed service must keep its TCP/UDP ports through setup and rollback.
+                self.ex(
+                    role,
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    "existing-service",
+                    "-p",
+                    V4 + "10:443:9443/tcp",
+                    "-p",
+                    V4 + "10:1234:9234/udp",
+                    "--entrypoint",
+                    "sleep",
+                    NODE,
+                    "infinity",
+                )
+            else:
+                # Exercise the native controller's image upload, including its SSH framing and digest check.
+                self.ex(role, "docker", "image", "rm", NODE)
         self.ssh.write_text(
             "".join(config) + f"Host *\n IdentityAgent none\n IdentitiesOnly yes\n"
             f' IdentityFile "{self.tmp}/client-key"\n UserKnownHostsFile "{self.tmp}/known_hosts"\n'
@@ -336,7 +358,7 @@ http { access_log off; server {
         link = urlsplit(path.read_text().strip())
         q = {k: v[0] for k, v in parse_qs(link.query).items()}
         cfg = {
-            "log": {"loglevel": "warning"},
+            "log": {"loglevel": "info"},
             "inbounds": [{"listen": "127.0.0.1", "port": 1080, "protocol": "socks"}],
             "outbounds": [
                 {
@@ -419,6 +441,49 @@ http { access_log off; server {
                 + result.stderr.decode()[:240]
             )
 
+    def diagnostics(self):
+        def print_tail(data):
+            content = data.decode(errors="replace")
+            content = re.sub(r"[A-Za-z0-9_+/=-]{28,}", "[redacted]", content)
+            for line in content.splitlines()[-8:]:
+                print(line[:480], flush=True)
+
+        for role in ("a", "b"):
+            print_tail(
+                self.node(
+                    role,
+                    "ps",
+                    "--all",
+                    "--format",
+                    "{{.Service}} {{.State}}",
+                    check=False,
+                ).stdout
+            )
+            print_tail(
+                self.node(
+                    role, "logs", "--tail", "8", "gateway", "relay", "xray", check=False
+                ).stdout
+            )
+            probe = self.node(
+                role,
+                "exec",
+                "-T",
+                "relay",
+                "openssl",
+                "s_client",
+                "-connect",
+                "127.0.0.1:24114",
+                "-servername",
+                "reality.test",
+                "-alpn",
+                "h2",
+                "-brief",
+                check=False,
+                timeout=12,
+            )
+            print_tail(probe.stderr)
+        print_tail(self.ex("proxy", "tail", "-12", "/tmp/app.log", check=False).stdout)
+
     def cleanup(self):
         if not self.network_created:
             return
@@ -446,6 +511,10 @@ http { access_log off; server {
         ]
         print("Installing through the native controller over SSH", flush=True)
         self.cli(*install)
+        deployment = json.loads(
+            next(self.state.glob("containers/*/deployment.json")).read_text()
+        )
+        assert deployment["a"]["tcp"] != 443 and deployment["a"]["udp"] != 1234
         wait_for(
             lambda: self.cli("check", check=False).returncode == 0,
             "IPv6 handshakes",
@@ -501,6 +570,17 @@ http { access_log off; server {
         for role in ("a", "b"):
             assert not self.node(role, "ps", "-q").stdout.strip()
             self.ex(role, "docker", "volume", "inspect", "vpn-access-v2_state")
+        assert (
+            self.ex(
+                "a",
+                "docker",
+                "inspect",
+                "--format",
+                "{{.State.Running}}",
+                "existing-service",
+            ).stdout.strip()
+            == b"true"
+        )
         self.cli(*install)
         assert (root / "direct/profiles/A-AWG31.conf").read_bytes() == keep
         assert "Тест-02" in self.cli("users").stdout.decode()
@@ -527,20 +607,10 @@ def main():
         try:
             lab.exercise()
         except BaseException:
-            for role in ("a", "b"):
-                result = lab.node(
-                    role,
-                    "logs",
-                    "--tail",
-                    "10",
-                    "gateway",
-                    "relay",
-                    "xray",
-                    check=False,
-                )
-                for line in result.stdout.decode(errors="replace").splitlines():
-                    if "Error:" in line or "[emerg]" in line:
-                        print(line[:350], flush=True)
+            try:
+                lab.diagnostics()
+            except (OSError, subprocess.SubprocessError):
+                pass
             raise
         finally:
             lab.cleanup()

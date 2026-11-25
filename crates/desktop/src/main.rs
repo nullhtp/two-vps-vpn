@@ -212,7 +212,7 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
     match args.action {
         Action::Access => return tui::run(stack, args, l),
         Action::Plan | Action::Install => {
-            let p = stack.plan(&args.sni)?;
+            let (session, p) = stack.plan(&args.sni)?;
             describe(&p, l);
             if matches!(args.action, Action::Install) {
                 confirm(
@@ -224,7 +224,7 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
                     ),
                 )?;
                 paths(&stack.install(
-                    &args.sni,
+                    session,
                     args.image.as_deref(),
                     args.image_sha256.as_deref(),
                     &p,

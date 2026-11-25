@@ -305,7 +305,7 @@ fn setup(stack: &mut Stack, args: &Args, l: Language) -> Result<()> {
         hosts,
         batch: stack.batch,
     };
-    let p = candidate.plan(&args.sni)?;
+    let (session, p) = candidate.plan(&args.sni)?;
     describe(&p, l);
     confirm(
         false,
@@ -313,7 +313,7 @@ fn setup(stack: &mut Stack, args: &Args, l: Language) -> Result<()> {
         l.pick("Install with these ports?", "Установить с этими портами?"),
     )?;
     let files = candidate.install(
-        &args.sni,
+        session,
         args.image.as_deref(),
         args.image_sha256.as_deref(),
         &p,
