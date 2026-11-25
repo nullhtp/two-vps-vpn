@@ -413,7 +413,19 @@ def main():
             )
         from access_tui import run
 
-        saved = saved_hosts(root)
+        def selected_hosts():
+            selected = saved_hosts(root)
+            for role in ("a", "b"):
+                name = getattr(args, role)
+                port = role + "_port"
+                if name and name != selected.get(role):
+                    selected[role] = name
+                    selected.pop(port, None)
+                if getattr(args, port):
+                    selected[port] = getattr(args, port)
+            return selected
+
+        saved = selected_hosts()
 
         def perform(
             command, device=None, devices=None, progress=None, connection=None, review=None
@@ -428,7 +440,7 @@ def main():
             try:
                 return run_command(action, root, batch, ask, progress)
             finally:
-                saved.update(saved_hosts(root))
+                saved.update(selected_hosts())
 
         return run(perform, saved)
     if args.command in ("share", "revoke"):

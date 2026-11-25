@@ -80,12 +80,16 @@ class BatchResult:
     rows: list
     pending: list
 
-    def summary(self):
+    def summary(self, separator="   "):
         ready = [r for r in self.rows if r.path]
         reopened = sum(r.reopened for r in ready)
-        return (
-            f"Created {len(ready) - reopened}   Reopened {reopened}   "
-            f"Failed {len(self.rows) - len(ready)}   Not attempted {len(self.pending)}"
+        return separator.join(
+            (
+                f"Created {len(ready) - reopened}",
+                f"Reopened {reopened}",
+                f"Failed {len(self.rows) - len(ready)}",
+                f"Not attempted {len(self.pending)}",
+            )
         )
 
 

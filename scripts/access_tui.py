@@ -181,8 +181,17 @@ def confirm_batch(screen, names):
         )
         if choice != 1:
             return choice == 0
-        view = screen.choose("Names in this batch", names, searchable=True, section="Bulk profiles")
-        if view is not None:
+        cursor = ListCursor()
+        while True:
+            view = screen.choose(
+                "Names in this batch",
+                names,
+                searchable=True,
+                section="Bulk profiles",
+                cursor=cursor,
+            )
+            if view is None:
+                break
             screen.choose("Device name", ["Back"], names[view], section="Bulk profiles")
 
 
@@ -236,7 +245,7 @@ def batch_results(screen, perform, names):
         folder = None
         if ready:
             folder = ready[0].parent if len(names) == 1 else ready[0].parent.parent
-        description = BatchResult(rows, pending).summary().replace("   ", " · ")
+        description = BatchResult(rows, pending).summary(" · ")
         if folder:
             description += "\n" + str(folder)
         actions = ["View device results"]
@@ -273,7 +282,7 @@ def run(perform, saved=None):
         while True:
             if saved.get("a") and saved.get("b"):
                 a, b = (saved[k].rsplit("@", 1)[-1] for k in ("a", "b"))
-                context = f"Saved servers   A · {a}     B · {b}"
+                context = f"Server pair   A · {a}     B · {b}"
             else:
                 context = "Start with server setup. Have both logins ready."
             action = screen.choose(

@@ -4,6 +4,7 @@ from contextlib import nullcontext, redirect_stdout
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -212,7 +213,8 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(fields, {"b": "root@192.0.2.2", "b_port": 2222})
         self.info["B"]["addresses"]["eth0"].pop()
         out, counts = self.run_setup(reaches_review=False)
-        self.assertIn("enable IPv6 on server B", " ".join(out.split()))
+        plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)
+        self.assertIn("enable IPv6 on server B", " ".join(plain.split()))
         self.assertEqual(counts, [0, 0, 0, 0])
         self.assertEqual(self.actions, [])
 

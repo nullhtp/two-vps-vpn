@@ -265,6 +265,10 @@ class Screen:
                 ]
             else:
                 meta = [f"{len(menu.items)} device{'s' if len(menu.items) != 1 else ''}"]
+        if self.ansi and foot:
+            # Even in a very short window the focused action gets a line.
+            footer_space = max(0, height - len(header) - len(meta) - 1)
+            foot = foot[-footer_space:] if footer_space else []
         detail = wrap(menu.description, cols)
         room = height - len(header) - len(foot) - len(meta)
         if self.ansi:
@@ -298,11 +302,12 @@ class Screen:
             selected = pos == index
             number = f"{pos + 1:>{digits}}  " if numbered else ""
             prefix = ("› " if selected else "  ") + number
-            label = menu.items[original]
+            row = clip(prefix + menu.items[original], cols)
             if show_hints:
-                label = clip(label, label_col - 1)
-                label += " " * (label_col - width(label)) + menu.hints[original]
-            row = clip(prefix + label, cols)
+                label = clip(menu.items[original], label_col - 1)
+                left = prefix + label + " " * (label_col - width(label))
+                hint = clip(menu.hints[original], max(0, cols - width(left)))
+                row = left + (hint if selected else self.style(hint, "2"))
             if selected:
                 row = self.style(row + " " * max(0, cols - width(row)), "1;7")
             lines.append(row)

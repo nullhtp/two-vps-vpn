@@ -340,15 +340,8 @@ class AccessTest(unittest.TestCase):
     def test_open_and_quit_in_a_native_terminal(self):
         if os.name == "nt":
             # A CI step has redirected stdio. Give the program its own native Windows console.
-            code = (
-                "import msvcrt, runpy, sys; "
-                "sys.stdin = open('CONIN$', encoding='utf-8'); "
-                "sys.stdout = open('CONOUT$', 'w', encoding='utf-8', buffering=1); "
-                "assert sys.stdin.isatty() and sys.stdout.isatty(); "
-                "sys.argv = ['vpn', 'access']; msvcrt.ungetwch('q'); runpy.run_path('vpn')"
-            )
             subprocess.run(
-                [sys.executable, "-c", code],
+                [sys.executable, "-B", str(ROOT / "tests/windows_console.py"), str(self.state)],
                 cwd=ROOT,
                 timeout=12,
                 check=True,
