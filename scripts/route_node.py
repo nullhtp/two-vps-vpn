@@ -26,6 +26,9 @@ def matches(table, network, address):
         )
         if p.returncode and "No such file" not in p.stderr and "not found" not in p.stderr:
             raise ValueError("Could not read the active destination set")
+        if p.returncode:
+            # Missing set and missing element can return the same errno.
+            output("nft", "-t", "list", "set", "inet", table, name)
         return p.returncode == 0
     if isinstance(network, dict) and "prefix" in network:
         network = "{addr}/{len}".format(**network["prefix"])
@@ -36,6 +39,7 @@ def matches(table, network, address):
 
 def selected_mark(rules, table, address):
     mark = 0
+    packet_mark = 0
     for rule in rules:
         for expr in rule["expr"]:
             if "counter" in expr:
@@ -61,16 +65,20 @@ def selected_mark(rules, table, address):
                 if key not in ({"ct": {"key": "mark"}}, {"meta": {"key": "mark"}}):
                     raise ValueError("Unrecognized routing action")
                 if val == {"|": [key, 33554432]}:
-                    mark |= 33554432
+                    updated = (mark if "ct" in key else packet_mark) | 33554432
                 elif type(val) is int:
-                    mark = val
+                    updated = val
                 else:
                     raise ValueError("Unrecognized routing mark")
+                if "ct" in key:
+                    mark = updated
+                else:
+                    packet_mark = updated
             elif "return" in expr:
-                return mark
+                return packet_mark
             else:
                 raise ValueError("Unrecognized live routing rule")
-    return mark
+    return packet_mark
 
 
 def inspect(layout, name):

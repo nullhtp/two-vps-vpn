@@ -346,7 +346,7 @@ def main():
         or d["plan"][d["role"].lower() + "_machine"] != Path("/etc/machine-id").read_text().strip()
     ):
         raise RuntimeError("The server identity changed or the login has no administrator rights.")
-    if action.startswith(("alerts-", "update-")):
+    if action.startswith(("alerts-", "update-")) or action == "ops-retire":
         if d["layout"] == "new":
             owned = (
                 json.loads((BASE / "deployment.json").read_text())
@@ -357,6 +357,29 @@ def main():
                 raise ValueError("This installation belongs to another pair.")
         elif d["layout"] != "legacy" or not Path("/opt/personal-vpn-georoute/network.sh").is_file():
             raise ValueError("Original VPN installation not found.")
+        if action == "ops-retire":
+            ops = Path("/var/lib/two-vps-ops")
+            if (ops / "upgrades/pending.json").is_file():
+                raise ValueError("Restore the pending software update before removing the VPN.")
+            for unit, marker in (
+                ("two-vps-alerts", "# Managed by VPN Access alerts"),
+                ("two-vps-update-guard", "# Managed by VPN Access upgrades"),
+            ):
+                timer = SYSTEM / (unit + ".timer")
+                service = SYSTEM / (unit + ".service")
+                if not timer.exists() and not service.exists():
+                    continue
+                if not all(
+                    p.is_file() and p.read_text().startswith(marker + "\n")
+                    for p in (timer, service)
+                ):
+                    raise ValueError("Maintenance unit changed outside VPN Access: " + unit)
+                run("systemctl", "disable", "--now", timer.name)
+                run("systemctl", "stop", service.name)
+                timer.unlink()
+                service.unlink()
+                run("systemctl", "daemon-reload")
+            return {}
         if action.startswith("alerts-"):
             from alerts_node import manage
         else:

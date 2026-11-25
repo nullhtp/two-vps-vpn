@@ -2,6 +2,7 @@
 
 from getpass import getpass
 from pathlib import Path
+from terminal_ui import read_report
 
 
 def entered_path(prompt):
@@ -95,9 +96,7 @@ def updates(screen, perform):
         if choice is None or choice == len(actions) - 1:
             return
         if choice == 0:
-            screen.heading("File checksums")
-            print(update_text(plan, hashes=True))
-            input("  Press Enter to return. ")
+            read_report(screen, "File checksums", update_text(plan, hashes=True))
             continue
         operation = "apply" if actions[choice].startswith("Install") else "restore"
         confirm = screen.choose(

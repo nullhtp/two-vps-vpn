@@ -8,7 +8,7 @@ from pathlib import Path
 from guest_node import label
 from guests import MAX_DEVICES, BatchResult, device_names, names_from_file, numbered_names
 from setup_wizard import setup
-from terminal_ui import ListCursor, Screen, terminal_display
+from terminal_ui import ListCursor, Screen, read_report, terminal_display
 
 
 def show_profile(screen, result, perform):
@@ -349,21 +349,21 @@ def run(perform, saved=None):
                     screen.heading("Look up a website")
                     destination = input("  Website or IP (blank to go back) > ").strip()
                     if destination:
-                        screen.choose(
-                            "Website route", ["Back"], perform("route", device=destination)
-                        )
+                        read_report(screen, "Website route", perform("route", device=destination))
                 elif action == 5:
                     screen.heading("Check my connection")
                     rows = perform("diagnose")
                     working = [row for row in rows if row["ok"]]
-                    choice = screen.choose(
-                        "Connection results",
-                        ["Open " + row["name"] + " profile folder" for row in working] + ["Back"],
-                        report(rows),
-                        initial=len(working),
-                    )
-                    if choice is not None and choice < len(working):
-                        open_folder(Path(working[choice]["file"]).parent)
+                    read_report(screen, "Connection results", report(rows))
+                    if working:
+                        choice = screen.choose(
+                            "Tested profiles",
+                            ["Open folder for " + Path(row["file"]).name for row in working]
+                            + ["Back"],
+                            initial=len(working),
+                        )
+                        if choice is not None and choice < len(working):
+                            open_folder(Path(working[choice]["file"]).parent)
                 elif action == 4:
                     if setup(screen, perform, setup_defaults):
                         focus = 0

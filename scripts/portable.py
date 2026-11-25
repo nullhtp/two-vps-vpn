@@ -1,6 +1,8 @@
 """Authenticated portable backups. Only VPN Access host settings, profiles and keys travel."""
 
 import base64
+import errno
+import stat
 import hashlib
 import json
 import os
@@ -53,9 +55,21 @@ def safe_path(root, name):
     if not allowed(name):
         raise ValueError("Unrecognized file in backup.")
     current = root
-    for part in PurePosixPath(name).parts:
+    parts = list(PurePosixPath(name).parts)
+    if (
+        os.name == "nt"
+        and len(parts) == 5
+        and parts[0] == "access"
+        and re.fullmatch(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", parts[3], re.I)
+    ):
+        parts[3] = "_" + parts[3]
+    for part in parts:
         current = current / part
-        if current.is_symlink() or (getattr(current, "is_junction", lambda: False)()):
+        try:
+            st = current.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
             raise ValueError("A backup path contains a link.")
     return current
 
@@ -100,6 +114,15 @@ def gather(root, extra):
             name = path.relative_to(root).as_posix()
             if allowed(name):
                 files[name] = safe_path(root, name)
+    for location in root.glob("*/owner-location.json"):
+        pair = location.parent.name
+        if not re.fullmatch(r"[0-9a-f]{18}", pair) or location.is_symlink():
+            continue
+        original = Path(json.loads(location.read_text(encoding="utf8")))
+        for item in OWNER:
+            path = original / item
+            if path.is_file() and not path.is_symlink():
+                files.setdefault(pair + "/profiles/" + item, path)
     if extra:
         extra = Path(extra).expanduser()
         selected = [x for x in sorted(OWNER) if (extra / x).is_file()]
@@ -147,7 +170,22 @@ def export_backup(root, path, password, extra=None):
                 f.write(header + ciphertext)
                 f.flush()
                 os.fsync(f.fileno())
-            os.link(stage, path)
+            try:
+                if os.name == "nt":
+                    stage.rename(path)  # Windows rename refuses an existing destination.
+                else:
+                    os.link(stage, path)
+            except OSError as exc:
+                if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
+                    raise
+                # exFAT volumes lack hard links. Reserve a fresh name before the atomic rename.
+                with path.open("xb"):
+                    pass
+                try:
+                    os.replace(stage, path)
+                except OSError:
+                    path.unlink(missing_ok=True)
+                    raise
     return len(files)
 
 
@@ -160,6 +198,8 @@ def finish_restore(root):
     manifest = json.loads((transaction / "manifest").read_text(encoding="utf-8"))
     for name, digest in manifest.items():
         target = safe_path(root, name)
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("Invalid restore staging data.")
         data = (transaction / digest).read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("Restore staging is damaged.")
@@ -206,7 +246,7 @@ def restore_backup(root, path, password):
             manifest, names = {}, set()
             for name, encoded in files.items():
                 target = safe_path(root, name)
-                canonical = name.casefold()
+                canonical = target.relative_to(root).as_posix().casefold()
                 if canonical in names:
                     raise ValueError("Two backup paths have the same name.")
                 names.add(canonical)

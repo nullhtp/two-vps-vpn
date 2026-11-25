@@ -1,22 +1,65 @@
 """End-to-end connection checks from the computer running VPN Access."""
 
+import configparser
+import json
 import subprocess
+from urllib.parse import urlsplit
+from controller import make_private_subdir
 from pathlib import Path
 
-from profiles import active_amnezia, active_mac, amnezia, mac_uplink, xray
+from profiles import private, active_amnezia, active_mac, amnezia, mac_uplink, xray
 
-ERRORS = (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError)
+ERRORS = (
+    OSError,
+    ValueError,
+    KeyError,
+    configparser.Error,
+    RuntimeError,
+    subprocess.CalledProcessError,
+)
 PROTOCOLS = (("Xray", "tcp", "A-Xray.txt"), ("AmneziaWG", "udp", "A-AmneziaVPN.conf"))
 
 
 def owner_folder(root, pair, override=None):
     if override:
         return Path(override).expanduser().resolve()
+    locator = root / pair / "owner-location.json"
+    if locator.is_file():
+        selected = Path(json.loads(locator.read_text(encoding="utf8")))
+        if selected.is_dir():
+            return selected
     regular = root / pair / "profiles"
     portable = root / "owner-profiles"
     if regular.is_dir() or not portable.is_dir():
         return regular
     return portable
+
+
+def verify_endpoint(folder, plan, protocol):
+    if protocol == "tcp":
+        uri = urlsplit((folder / "A-Xray.txt").read_text(encoding="utf8").strip())
+        matches = uri.scheme == "vless" and (uri.hostname, uri.port) == (plan["a4"], plan["atcp"])
+    else:
+        cfg = configparser.ConfigParser(interpolation=None)
+        try:
+            cfg.read(folder / "A-AmneziaVPN.conf", encoding="utf8")
+            matches = cfg["Peer"]["Endpoint"].strip() == f"{plan['a4']}:{plan['audp']}"
+        except (configparser.Error, KeyError):
+            matches = False
+    if not matches:
+        raise ValueError("The owner profile does not point to this pair's IPv4 entry and port.")
+
+
+def remember_folder(root, pair, folder, plan):
+    found = False
+    for _, protocol, filename in PROTOCOLS:
+        if (folder / filename).is_file():
+            verify_endpoint(folder, plan, protocol)
+            found = True
+    if not found:
+        raise ValueError("No owner profiles were found in that folder.")
+    make_private_subdir(root / pair)
+    private(root / pair / "owner-location.json", json.dumps(str(folder)))
 
 
 def explain(seen, success):
@@ -51,6 +94,7 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
             continue
         print(f"Testing {name} via A…", flush=True)
         try:
+            verify_endpoint(folder, p, protocol)
             with (
                 hosts[0].observe_ingress(p, protocol, seen),
                 hosts[1].observe_ingress(p, protocol, seen),

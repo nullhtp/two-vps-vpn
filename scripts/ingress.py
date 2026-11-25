@@ -17,7 +17,11 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(ether_type)
     while time.monotonic() < deadline:
         capture.settimeout(max(0.05, deadline - time.monotonic()))
         try:
-            header = capture.recv(64)
+            size = 44
+            if target.version == 4:
+                prefix = capture.recv(20, socket.MSG_PEEK)
+                size = ((prefix[0] & 15) * 4 + 4) if len(prefix) == 20 else 20
+            header = capture.recv(size)
         except socket.timeout:
             break
         if target.version == 6:

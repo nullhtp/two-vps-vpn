@@ -11,7 +11,7 @@ import tempfile
 
 from assets import ROOT, ensure, local_binary
 from controller import local_lock, make_private_subdir, prepare_state, state_directory
-from diagnostics import diagnose, owner_folder, report
+from diagnostics import diagnose, owner_folder, remember_folder, report, verify_endpoint
 from guest_node import label
 from guests import GuestAccess, device_names, names_from_file, numbered_names, print_result
 from login_session import LoginSession
@@ -188,7 +188,18 @@ def install(hosts, p, deps, artifacts):
 def execute(args, ask, root, last, hosts, progress=None):
     a, b = hosts
     guided = args.command == "setup"
-    info_b = b.read("discover.py", via=a)
+
+    def discover(host, *parameters, via):
+        try:
+            return host.read("discover.py", *parameters, via=via)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if args.command != "diagnose":
+                raise
+            raise RuntimeError(
+                f"Administrative SSH check failed on {host.role}. Check its SSH address, port and login. VPN traffic has not been tested."
+            ) from exc
+
+    info_b = discover(b, via=a)
     if args.command == "route":
         from route_lookup import lookup
 
@@ -206,7 +217,7 @@ def execute(args, ask, root, last, hosts, progress=None):
     )[0]
     if guided:
         args.b_v6 = b6
-    info_a = a.read("discover.py", b6, via=b)
+    info_a = discover(a, b6, via=b)
     pair = pair_id(info_a, info_b)
     folder = root / pair
     flags = [info_a["owned"], info_b["owned"]]
@@ -282,6 +293,9 @@ def execute(args, ask, root, last, hosts, progress=None):
             if not selected:
                 raise ValueError("Owner profiles are required to test the update.")
             profiles = Path(selected).expanduser().resolve()
+            remember_folder(root, pair, profiles, p)
+        for protocol in ("tcp", "udp"):
+            verify_endpoint(profiles, p, protocol)
         if active_amnezia() or args.active_interface:
             raise ValueError(
                 "Disconnect AmneziaVPN on this computer before testing a software change."
@@ -298,7 +312,13 @@ def execute(args, ask, root, last, hosts, progress=None):
             if args.non_interactive:
                 raise ValueError("Select the owner profiles with --profiles-dir.")
             profiles = owner_folder(root, pair, ask("Folder containing your owner VPN profiles"))
-        targets = b.read("audit.py", "B", layout, "v4", json.dumps(p))
+            remember_folder(root, pair, profiles, p)
+        try:
+            targets = b.read("audit.py", "B", layout, "v4", json.dumps(p))
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(
+                "B could not prepare the HTTPS tests. Check DNS and B’s country-routing table. The client protocols have not been tested."
+            ) from exc
         rows = diagnose(hosts, p, profiles, ensure(root / "cache"), targets, args.active_interface)
         print(report(rows), flush=True)
         return rows
@@ -349,6 +369,12 @@ def execute(args, ask, root, last, hosts, progress=None):
             "ОТКАТ",
         ):
             raise ValueError("Rollback cancelled.")
+        from maintenance import deployment
+
+        for host in hosts:
+            dep = deployment(host.role, layout, pair, p, info_a, info_b)
+            if layout == "legacy" or flags["AB".index(host.role)]:
+                host.rpc("ops-retire", dep)
         if layout == "legacy":
             paths = {
                 "A": "/opt/personal-vpn-relay/rollback.sh",
@@ -395,7 +421,9 @@ def execute(args, ask, root, last, hosts, progress=None):
         private(root / "hosts.json", json.dumps(last))
         return SetupResult() if guided else None
     profiles = (
-        args.profiles_dir.expanduser().resolve() if args.profiles_dir else folder / "profiles"
+        owner_folder(root, pair, args.profiles_dir)
+        if args.command == "check"
+        else folder / "profiles"
     )
     if args.command == "check":
         if not (profiles / "A-Xray.txt").is_file():

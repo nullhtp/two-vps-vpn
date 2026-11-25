@@ -409,3 +409,29 @@ class Screen:
             if cursor:
                 cursor.item, cursor.query = visible[index], query
             return visible[index]
+
+
+def read_report(screen, title, text):
+    """Paginate long results, including on a small terminal with no scrollback."""
+    page = 0
+    while True:
+        cols, height = screen.dimensions()
+        lines = wrap(text, max(9, cols - 4))
+        size = max(1, height - 13)
+        last = max(0, (len(lines) - 1) // size)
+        page = min(page, last)
+        actions = []
+        if page < last:
+            actions.append("Next page")
+        if page:
+            actions.append("Previous page")
+        actions.append("Back")
+        choice = screen.choose(
+            title,
+            actions,
+            "\n".join(lines[page * size : (page + 1) * size]),
+            section=f"Results · {page + 1}/{last + 1}",
+        )
+        if choice is None or actions[choice] == "Back":
+            return
+        page += 1 if actions[choice] == "Next page" else -1

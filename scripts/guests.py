@@ -159,7 +159,7 @@ class GuestAccess:
         deadline = time.monotonic() + timeout
         while True:
             stamp = self.request("handshake", name, public=local["public"])["timestamp"]
-            if stamp:
+            if stamp or local.get("first_observed"):
                 if not local.get("first_observed"):
                     local["first_observed"] = stamp
                     private(path, json.dumps(local))
