@@ -155,10 +155,12 @@ class AccessTest(unittest.TestCase):
             self.assertTrue(any(p.parent.name == "_CON" for p in paths))
             # Inspect a real profile ACL, including inherited read rights.
             check = (
-                "$acl = Get-Acl -LiteralPath $env:TVPN_TEST_FILE; "
+                "$ErrorActionPreference = 'Stop'; "
+                "$acl = [IO.File]::GetAccessControl($env:TVPN_TEST_FILE); "
                 "$ids = $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]); "
                 "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
-                "if (-not $ids -or ($ids | Where-Object { $_.IdentityReference.Value -ne $me })) { exit 1 }"
+                "if ($ids.Count -eq 0) { exit 1 }; "
+                "foreach ($ace in $ids) { if ($ace.IdentityReference.Value -ne $me) { exit 1 } }"
             )
             subprocess.run(
                 ["powershell.exe", "-NoProfile", "-Command", check],

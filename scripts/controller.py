@@ -60,6 +60,11 @@ def prepare_state(root):
             )
 
 
+def make_private_subdir(path):
+    # On Windows, inherit the private state ACL instead of replacing it with a mode-based ACL.
+    path.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
+
+
 @contextmanager
 def local_lock(path):
     with path.open("a+b") as handle:

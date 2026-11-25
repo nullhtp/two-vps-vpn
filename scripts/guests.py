@@ -9,6 +9,7 @@ import re
 from typing import Optional
 
 from configs import kv
+from controller import make_private_subdir
 from guest_node import label
 from profiles import private
 
@@ -133,14 +134,14 @@ class GuestAccess:
                     "This device is registered with another key. Reopen it on the issuing computer."
                 )
         else:
-            keys.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            make_private_subdir(keys.parent)
             local = {**self.request("keygen", name), "name": name}
             private(keys, json.dumps(local))
         guest = self.request(
             "share", name, public=local["public"], exit=plan["b4"], port=plan["budp"]
         )
         file = self.profile(guest["name"])
-        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_private_subdir(file.parent)
         private(file, guest_profile(f"{plan['a4']}:{plan['audp']}", local["private"], guest))
         return ProfileResult(guest["name"], file, reopened=bool(active))
 
