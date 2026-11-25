@@ -218,7 +218,11 @@ def prepare(d):
                 v.strip() for k, v in pairs.items() if k.lower().startswith(("password", "public"))
             )
         record(identity, s)
-    s = json.loads(identity.read_text())
+    return public_identity()
+
+
+def public_identity():
+    s = json.loads((ETC / "identity.json").read_text())
     return {k: v for k, v in s.items() if k not in ("site_private", "private", "reality_private")}
 
 
@@ -386,17 +390,24 @@ def main():
             from update_node import manage
         return manage(action.split("-", 1)[1], d, request["peer"] or {})
     if action == "prepare":
-        return prepare(d)
+        result = prepare(d)
+        atomic(BASE / "prepared", "1\n")
+        return result
     owner(d)
+    if action == "identity":
+        return public_identity()
     if action == "setup":
         setup(d, request["peer"])
+        atomic(BASE / "configured", "1\n")
     elif action == "start":
         for name in starters(d["role"]):
             run("systemctl", "enable", "--now", name)
     elif action == "commit":
         atomic(BASE / "complete", "1\n")
     elif action == "pause":
-        return stop(d, False)
+        if not (BASE / "complete").exists():
+            return stop(d, False)
+        return {}
     elif action == "rollback":
         return stop(d, True)
     elif action == "export":

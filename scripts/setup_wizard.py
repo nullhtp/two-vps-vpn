@@ -1,12 +1,104 @@
 """Plain-language first-time setup, shared with the existing installer."""
 
-from dataclasses import dataclass
 import ipaddress
-from pathlib import Path
+import json
 import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from controller import open_folder
+from issues import ISSUES, ProviderSettingsError, cause, support_text
+from recovery_ui import preview_copy
+
+STEPS = ("Server sign-in", "IPv6 link", "VPN services", "Internet access")
+
+
+class StepStopped(Exception):
+    def __init__(self, number):
+        self.number = number
+
+
+class SetupSteps:
+    def __init__(self, screen, connection):
+        self.screen, self.connection = screen, connection
+        self.edit = False
+        self.checkpoint = lambda number: None
+
+    def __call__(self, plan, state):
+        choice = review_servers(self.screen, plan, state)
+        self.edit = choice == 1
+        return choice == 0
+
+    def run(self, number, job, default, detail=""):
+        self.checkpoint(number)
+        while True:
+            self.screen.heading(STEPS[number - 1], "Server setup", f"{number} of 4")
+            if detail:
+                self.screen.note(detail)
+            try:
+                return job()
+            except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                code = cause(exc, default)
+                reason, action = ISSUES[code]
+                failure = str(exc)
+                provider = isinstance(exc, ProviderSettingsError)
+                message = (
+                    exc.message(self.connection[exc.role.lower()].rsplit("@", 1)[-1])
+                    if provider
+                    else ""
+                )
+                actions = ["Retry this step"]
+                if provider:
+                    actions.append("Copy message for my provider")
+                actions += ["Copy support report", "View step details", "Back"]
+                description = (failure if provider else reason) + "\n" + action
+                while True:
+                    choice = self.screen.choose(
+                        STEPS[number - 1] + " needs attention",
+                        actions,
+                        description,
+                        section="Server setup",
+                        step=f"{number} of 4",
+                    )
+                    if choice is None or actions[choice] == "Back":
+                        raise StepStopped(number) from None
+                    if choice == 0:
+                        break
+                    if actions[choice] == "Copy message for my provider":
+                        preview_copy(self.screen, "Message for hosting support", message)
+                    elif actions[choice] == "View step details":
+                        from terminal_ui import read_report
+
+                        read_report(self.screen, "Step details", failure + "\n" + action)
+                    else:
+                        preview_copy(
+                            self.screen,
+                            "Preview support report",
+                            support_text([], code)
+                            + f"\nSetup step {number}/4 · "
+                            + STEPS[number - 1],
+                        )
+
+
+def read_draft(root):
+    try:
+        draft = json.loads((root / "setup-draft.json").read_text(encoding="utf-8"))
+        endpoints = draft["endpoints"]
+        if (
+            type(draft["step"]) is int
+            and 1 <= draft["step"] <= 4
+            and all(isinstance(endpoints.get(k), str) for k in ("a", "b"))
+            and all(
+                type(endpoints.get(k)) is int and 0 < endpoints[k] <= 65535
+                for k in ("a_port", "b_port")
+            )
+        ):
+            return draft
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
 
 
 @dataclass
@@ -36,7 +128,7 @@ def server_fields(screen, role, saved, other=None):
     screen.heading(
         "Server in Russia" if entry else "Server outside Russia",
         "Server setup",
-        "1 of 3" if entry else "2 of 3",
+        "1 of 4",
     )
     screen.note(
         "Your phone or computer connects here. Russian sites see this server."
@@ -114,7 +206,7 @@ def review_servers(screen, p, state):
             [action, "Edit server details", "Show ports for my provider"],
             description,
             section="Server setup",
-            step="3 of 3",
+            step="2 of 4",
         )
         if selection != 2:
             return selection
@@ -123,17 +215,36 @@ def review_servers(screen, p, state):
         input("  Press Enter to return to the review. ")
 
 
-def setup(screen, perform, saved):
-    while True:
-        entry = server_fields(screen, "a", saved)
-        if not entry:
+def setup(screen, perform, saved, draft=None):
+    reuse = False
+    if draft:
+        saved.update(draft["endpoints"])
+        choice = screen.choose(
+            "Continue setup",
+            ["Continue with these servers", "Edit server details", "Back"],
+            f"A · {saved['a']}\nB · {saved['b']}\nLast step · {STEPS[draft['step'] - 1]}."
+            + " The app checks the saved servers before continuing.",
+            section="Server setup",
+        )
+        if choice not in (0, 1):
             return False
-        saved.update(entry)
-        exit_server = server_fields(screen, "b", saved, entry["a_v4"])
-        if not exit_server:
-            continue
-        saved.update(exit_server)
-        screen.heading("Sign in to your servers", "Server setup", "2 of 3")
+        reuse = choice == 0
+    while True:
+        if reuse:
+            connection = {k: saved[k] for k in ("a", "a_port", "b", "b_port")}
+            connection["a_v4"] = saved["a"].rsplit("@", 1)[-1]
+            reuse = False
+        else:
+            entry = server_fields(screen, "a", saved)
+            if not entry:
+                return False
+            saved.update(entry)
+            exit_server = server_fields(screen, "b", saved, entry["a_v4"])
+            if not exit_server:
+                continue
+            saved.update(exit_server)
+            connection = {**entry, **exit_server}
+        screen.heading("Sign in to your servers", "Server setup", "1 of 4")
         screen.note("The terminal asks for each password when needed. Typing stays hidden.")
         screen.note(
             "On a first login, compare the SSH fingerprint with your provider's panel before typing yes."
@@ -141,20 +252,12 @@ def setup(screen, perform, saved):
         screen.note(
             "If your login needs administrator rights, enter its password again when prompted."
         )
-        edit = False
-
-        def review(p, state):
-            nonlocal edit
-            selection = review_servers(screen, p, state)
-            edit = selection == 1
-            if selection == 0:
-                title = "Setting up your VPN" if state in ("new", "resume") else "Checking your VPN"
-                screen.heading(title, "Server setup", "3 of 3")
-                return True
+        steps = SetupSteps(screen, connection)
+        try:
+            result = perform("setup", connection=connection, review=steps)
+        except StepStopped:
             return False
-
-        result = perform("setup", connection={**entry, **exit_server}, review=review)
-        if edit:
+        if steps.edit:
             continue
         if result is None:
             return False
@@ -182,8 +285,8 @@ def setup(screen, perform, saved):
         screen.choose(
             "VPN checked",
             ["Back"],
-            "Both servers passed their health checks. Your existing device profiles are still in use.\n"
-            "To add a phone or computer, choose Create or reopen a profile in the main menu.",
+            "Both servers passed their health checks. Internet access was not tested on this computer.\n"
+            "Choose Fix connection with your owner profiles to test internet access.",
             section="Server setup",
         )
     return True

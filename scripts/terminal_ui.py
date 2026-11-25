@@ -411,11 +411,18 @@ class Screen:
             return visible[index]
 
 
-def read_report(screen, title, text):
+def read_report(screen, title, text, confirm=None):
     """Paginate long results, including on a small terminal with no scrollback."""
     page = 0
     while True:
         cols, height = screen.dimensions()
+        if confirm and (height < 12 or cols < 18):
+            screen.heading(title)
+            print(text, flush=True)
+            return (
+                input(f"  {confirm}? Type YES to confirm, or press Enter to go back > ").strip()
+                == "YES"
+            )
         lines = wrap(text, max(9, cols - 4))
         size = max(1, height - 13)
         last = max(0, (len(lines) - 1) // size)
@@ -425,6 +432,8 @@ def read_report(screen, title, text):
             actions.append("Next page")
         if page:
             actions.append("Previous page")
+        if confirm and page == last:
+            actions.append(confirm)
         actions.append("Back")
         choice = screen.choose(
             title,
@@ -434,4 +443,6 @@ def read_report(screen, title, text):
         )
         if choice is None or actions[choice] == "Back":
             return
+        if confirm and actions[choice] == confirm:
+            return True
         page += 1 if actions[choice] == "Next page" else -1

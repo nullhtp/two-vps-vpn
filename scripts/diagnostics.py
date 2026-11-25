@@ -3,11 +3,12 @@
 import configparser
 import json
 import subprocess
-from urllib.parse import urlsplit
-from controller import make_private_subdir
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from profiles import private, active_amnezia, active_mac, amnezia, mac_uplink, xray
+from controller import make_private_subdir
+from issues import ISSUES, CheckIssue, cause
+from profiles import active_amnezia, active_mac, amnezia, mac_uplink, private, xray
 
 ERRORS = (
     OSError,
@@ -47,7 +48,7 @@ def verify_endpoint(folder, plan, protocol):
         except (configparser.Error, KeyError):
             matches = False
     if not matches:
-        raise ValueError("The owner profile does not point to this pair's IPv4 entry and port.")
+        raise CheckIssue("profile")
 
 
 def remember_folder(root, pair, folder, plan):
@@ -79,7 +80,7 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
     active = active or active_amnezia()
     uplink = mac_uplink()
     for name, protocol, filename in PROTOCOLS:
-        seen, success, detail = {}, False, ""
+        seen, success, code = {}, None, None
         file = folder / filename
         if not file.is_file():
             results.append(
@@ -88,7 +89,8 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
                     "file": str(file),
                     "ok": False,
                     "seen": seen,
-                    "detail": "Owner profile missing. Select its folder or restore a backup.",
+                    "code": "profile",
+                    "detail": " · ".join(ISSUES["profile"]),
                 }
             )
             continue
@@ -99,6 +101,7 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
                 hosts[0].observe_ingress(p, protocol, seen),
                 hosts[1].observe_ingress(p, protocol, seen),
             ):
+                success = False
                 if protocol == "tcp":
                     xray(folder, "A", bins, targets, uplink)
                 elif active:
@@ -107,18 +110,19 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
                     amnezia(folder, "A", bins, targets, False, uplink)
                 success = True
         except ERRORS as exc:
-            detail = (
-                "The client test failed."
-                if isinstance(exc, (KeyError, subprocess.CalledProcessError))
-                else str(exc)
-            )
-        ok = success and all(seen.get(k) for k in ("A", "B"))
-        if set(seen) != {"A", "B"}:
-            reason = (
-                "The packet check was incomplete. Verify administrative SSH access to both servers."
-            )
-        else:
-            reason = explain(seen, success)
+            code = cause(exc, "client")
+        ok = bool(success and all(seen.get(k) for k in ("A", "B")))
+        if ok:
+            code = "pass"
+        elif code not in ("certificate", "profile", "exit", "http"):
+            if seen.get("A") is False:
+                code = "entry"
+            elif seen.get("B") is False:
+                code = "relay"
+            elif set(seen) != {"A", "B"}:
+                code = "observer"
+        code = code or "unknown"
+        reason = " · ".join(ISSUES[code])
         if active and protocol == "udp":
             reason += " Tested through the active AmneziaVPN interface."
         results.append(
@@ -128,7 +132,9 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
                 "ok": ok,
                 "https": success,
                 "seen": seen,
-                "detail": reason + (" " + detail if detail else ""),
+                "detail": reason,
+                "code": code,
+                "active": bool(active and protocol == "udp"),
             }
         )
     return results

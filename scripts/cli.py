@@ -1,25 +1,41 @@
 import argparse
-from contextlib import nullcontext
 import json
 import os
-from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
+from pathlib import Path
 
+from app_version import VERSION
 from assets import ROOT, ensure, local_binary
 from controller import local_lock, make_private_subdir, prepare_state, state_directory
 from diagnostics import diagnose, owner_folder, remember_folder, report, verify_endpoint
 from guest_node import label
-from guests import GuestAccess, device_names, names_from_file, numbered_names, print_result
+from guests import (
+    GuestAccess,
+    device_names,
+    names_from_file,
+    numbered_names,
+    print_result,
+)
+from home import read_check, record_check
+from issues import CheckIssue, cause, safe_versions
 from login_session import LoginSession
-from plan import choose, fresh, legacy, pair_id
-from profiles import active_amnezia, active_mac, amnezia, export, private, xray, mac_uplink
+from plan import addresses, choose, fresh, legacy, pair_id
+from profiles import (
+    active_amnezia,
+    active_mac,
+    amnezia,
+    export,
+    mac_uplink,
+    private,
+    xray,
+)
+from setup_wizard import SetupResult, StepStopped, firewall_help, read_draft
 from transport import Host
-from setup_wizard import SetupResult, firewall_help
-
 
 GUEST_COMMANDS = ("access", "share", "share-batch", "users", "revoke")
 
@@ -28,6 +44,14 @@ def arguments():
     parser = argparse.ArgumentParser(
         prog="vpn",
         description="Two-VPS VPN. Use 'access' to set up your servers and manage devices.",
+    )
+    parser.add_argument(
+        "--version", action="version", version=VERSION, help="show the running app version"
+    )
+    parser.add_argument(
+        "--rollback-app",
+        action="store_true",
+        help="restore the previously selected app on this computer",
     )
     parser.add_argument(
         "command",
@@ -124,6 +148,7 @@ def verify_clients(hosts, p, layout, args, folder, bins, backup=False):
     if uplink:
         print("Mac network interface:", uplink, flush=True)
     failures = []
+    codes = []
     for role in ["A", "B"] if backup else ["A"]:
         for name, protocol in (("Xray", "tcp"), ("AmneziaWG", "udp")):
             print("Testing", name, "through", role, flush=True)
@@ -137,15 +162,25 @@ def verify_clients(hosts, p, layout, args, folder, bins, backup=False):
                         amnezia(folder, role, bins, targets, args.ipv6, uplink)
             except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
                 failures.append(f"{role} / {name}: {exc}")
+                codes.append(cause(exc, "client"))
     if failures:
-        raise RuntimeError("\n".join(failures))
+        problem = CheckIssue(codes[0])
+        problem.args = ("\n".join(failures),)
+        raise problem
 
 
-def install(hosts, p, deps, artifacts):
+def install(hosts, p, deps, artifacts, inventory):
     changed = []
+    configured = set()
     try:
         identity = {}
         for host in reversed(hosts):
+            info = inventory[host.role]
+            if info["complete"] or info.get("phase") in ("prepared", "configured"):
+                identity[host.role] = host.rpc("identity", deps[host.role])
+                if info["complete"] or info.get("phase") == "configured":
+                    configured.add(host.role)
+                continue
             files = [
                 artifacts / "awg",
                 artifacts / "amneziawg-go",
@@ -158,6 +193,10 @@ def install(hosts, p, deps, artifacts):
             print("Installing software on server", host.role, flush=True)
             identity[host.role] = host.rpc("prepare", deps[host.role], files)
         for host in reversed(hosts):
+            if host.role in configured:
+                continue
+            if host not in changed:
+                changed.append(host)
             print("Configuring server", host.role, flush=True)
             remote = identity["B" if host.role == "A" else "A"]
             peer = {"site_public": remote["site_public"]}
@@ -166,6 +205,10 @@ def install(hosts, p, deps, artifacts):
             files = [ROOT / "templates" / (host.role + ".nft"), ROOT / "templates/nginx.conf.in"]
             host.rpc("setup", deps[host.role], files, peer)
         for host in reversed(hosts):
+            if inventory[host.role]["complete"]:
+                continue
+            if host not in changed:
+                changed.append(host)
             print("Starting VPN services on server", host.role, flush=True)
             host.rpc("start", deps[host.role])
         try:
@@ -174,7 +217,8 @@ def install(hosts, p, deps, artifacts):
             firewall_help(p)
             raise
         for host in hosts:
-            host.rpc("commit", deps[host.role])
+            if not inventory[host.role]["complete"]:
+                host.rpc("commit", deps[host.role])
         return identity["B"]
     except BaseException:
         for host in changed:
@@ -195,56 +239,112 @@ def execute(args, ask, root, last, hosts, progress=None):
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             if args.command != "diagnose":
                 raise
-            raise RuntimeError(
-                f"Administrative SSH check failed on {host.role}. Check its SSH address, port and login. VPN traffic has not been tested."
-            ) from exc
+            raise CheckIssue("ssh_" + host.role.lower()) from exc
 
-    info_b = discover(b, via=a)
     if args.command == "route":
+        info_b = discover(b, via=a)
         from route_lookup import lookup
 
         access = GuestAccess(b, info_b, root)
         return lookup(b, access.layout, args.device or ask("Website or IP address"), root)
     if args.command in ("users", "revoke", "handshake"):
+        info_b = discover(b, via=a)
         access = GuestAccess(b, info_b, root)
         if args.command == "handshake":
             return access.wait_for_handshake(args.device)
         result = access.devices() if args.command == "users" else access.revoke(args.device)
         private(root / "hosts.json", json.dumps(last))
         return result
-    b6 = (info_b["owned"] or {}).get("plan", {}).get("b6") or choose(
-        info_b, 6, args.b_v6, "B", ask if guided else None
-    )[0]
-    if guided:
-        args.b_v6 = b6
-    info_a = discover(a, b6, via=b)
-    pair = pair_id(info_a, info_b)
-    folder = root / pair
-    flags = [info_a["owned"], info_b["owned"]]
-    previous = legacy(info_a, info_b, args.b_v4, ask if guided else None)
-    if previous and any(flags):
-        raise RuntimeError("Two different installations were found on this pair.")
-    if previous:
-        p = previous
-        layout = "legacy"
-        known = True
-    elif any(flags):
-        for i, dep in enumerate(flags):
-            if dep and (
-                dep.get("format") != 1 or dep.get("pair") != pair or dep.get("role") != "AB"[i]
+
+    requested_b6 = args.b_v6
+
+    def inspect():
+        info_b = discover(b, via=a)
+        b6 = (info_b["owned"] or {}).get("plan", {}).get("b6") or choose(
+            info_b, 6, requested_b6, "B", ask if guided else None
+        )[0]
+        if guided:
+            args.b_v6 = b6
+        info_a = discover(a, b6, via=b)
+        pair = pair_id(info_a, info_b)
+        flags = [info_a["owned"], info_b["owned"]]
+        previous = legacy(info_a, info_b, args.b_v4, ask if guided else None)
+        if previous and any(flags):
+            raise RuntimeError("Two different installations were found on this pair.")
+        if previous:
+            p = previous
+            layout = "legacy"
+            known = True
+        elif any(flags):
+            for i, dep in enumerate(flags):
+                if dep and (
+                    dep.get("format") != 1 or dep.get("pair") != pair or dep.get("role") != "AB"[i]
+                ):
+                    raise ValueError(
+                        "The installations belong to different server pairs or versions."
+                    )
+            saved = next(x for x in flags if x)
+            p = saved["plan"]
+            layout = "new"
+            known = True
+            if any(
+                x and (x["plan"] != p or x["client_public"] != saved["client_public"])
+                for x in flags
             ):
-                raise ValueError("The installations belong to different server pairs or versions.")
-        saved = next(x for x in flags if x)
-        p = saved["plan"]
-        layout = "new"
-        known = True
-        if any(
-            x and (x["plan"] != p or x["client_public"] != saved["client_public"]) for x in flags
-        ):
-            raise ValueError("The servers disagree on their plan or client keys.")
+                raise ValueError("The servers disagree on their plan or client keys.")
+        else:
+            known = False
+            layout = "new"
+            p = (
+                fresh(info_a, info_b, args, ask)
+                if args.command in ("setup", "plan", "install")
+                else None
+            )
+        return info_a, info_b, p, layout, known, flags, pair
+
+    if guided:
+        steps = args.review
+        for host, via in ((b, a), (a, b)):
+            steps.run(
+                1,
+                lambda host=host, via=via: host.connect(via=via),
+                "ssh_" + host.role.lower(),
+                "Signing in to server " + host.role + "…",
+            )
+
+        def inspect_link():
+            result = inspect()
+            plan = result[2]
+            if (not result[4] and plan.get("add_peer_route")) or (
+                plan.get("add_v6") and plan["a6"] not in dict(addresses(result[0], 6))
+            ):
+                print(
+                    "A needs the provider settings in the plan. The live link check follows service startup.",
+                    flush=True,
+                )
+            else:
+                status = a.read("path_check.py", plan["a6"], plan["b6"], str(plan["btcp"]))["path"]
+                if (
+                    status == "unreachable"
+                    or result[4]
+                    and all(h["complete"] or h["legacy"] for h in result[:2])
+                    and status != "open"
+                ):
+                    raise CheckIssue("network")
+                msg = {
+                    "open": "B accepted A's IPv6 TCP connection.",
+                    "refused": "IPv6 round trip confirmed. The VPN port will open during installation.",
+                    "timeout": "B did not answer on the selected port yet. The link will be checked after service startup.",
+                }
+                print(msg[status], flush=True)
+            return result
+
+        info_a, info_b, p, layout, known, flags, pair = steps.run(2, inspect_link, "network")
     else:
-        known = False
-        layout = "new"
+        info_a, info_b, p, layout, known, flags, pair = inspect()
+    folder = root / pair
+    args.installed = known
+    if not known:
         if args.command in (
             "share",
             "share-batch",
@@ -255,13 +355,14 @@ def execute(args, ask, root, last, hosts, progress=None):
             "versions",
             "alerts-status",
         ):
+            if args.command == "diagnose":
+                raise CheckIssue("setup")
             raise RuntimeError("Set up the VPN on this server pair first.")
         if args.command in ("status", "check", "rollback"):
             print("No installation found on this pair.")
             if args.command == "check":
                 raise RuntimeError("Open VPN Access and choose Set up my VPN on two servers.")
             return
-        p = fresh(info_a, info_b, args, ask)
     if args.command in ("share", "share-batch"):
         if layout == "new" and not (info_a["complete"] and info_b["complete"]):
             raise ValueError("Finish installing the VPN on this pair before issuing profiles.")
@@ -276,7 +377,7 @@ def execute(args, ask, root, last, hosts, progress=None):
         deps = [deployment(h.role, layout, pair, p, info_a, info_b) for h in hosts]
         if args.command in ("alerts", "alerts-status"):
             return alerts(hosts, deps, *(args.device or ("status",)))
-        from maintenance import update_pair, updates_plan, update_text
+        from maintenance import update_pair, update_text, updates_plan
 
         bins = ensure(root / "cache")
         current = updates_plan(hosts, deps, bins)
@@ -310,18 +411,58 @@ def execute(args, ask, root, last, hosts, progress=None):
         profiles = owner_folder(root, pair, args.profiles_dir)
         if not any((profiles / name).is_file() for name in ("A-Xray.txt", "A-AmneziaVPN.conf")):
             if args.non_interactive:
-                raise ValueError("Select the owner profiles with --profiles-dir.")
+                raise CheckIssue("profile")
             profiles = owner_folder(root, pair, ask("Folder containing your owner VPN profiles"))
-            remember_folder(root, pair, profiles, p)
+            try:
+                remember_folder(root, pair, profiles, p)
+            except (OSError, ValueError, KeyError) as exc:
+                raise CheckIssue("profile") from exc
         try:
             targets = b.read("audit.py", "B", layout, "v4", json.dumps(p))
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            raise RuntimeError(
-                "B could not prepare the HTTPS tests. Check DNS and B’s country-routing table. The client protocols have not been tested."
-            ) from exc
+            raise CheckIssue("targets") from exc
         rows = diagnose(hosts, p, profiles, ensure(root / "cache"), targets, args.active_interface)
+        import time
+
+        from maintenance import deployment
+
+        try:
+            dep = deployment("B", layout, pair, p, info_a, info_b)
+            files = b.rpc("update-inspect", dep, [ROOT / "scripts/update_node.py"])["files"]
+            versions = safe_versions(
+                {
+                    "Xray on B": files["xray"]["version"],
+                    "AmneziaWG on B": files.get("client-engine", files["site-engine"])["version"],
+                }
+            )
+        except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
+            versions = {}
+        checked = int(time.time())
+        for row in rows:
+            row.update(versions=versions, checked=checked)
         print(report(rows), flush=True)
         return rows
+
+    def check_legacy():
+        current = [discover(a, p["b6"], via=b), discover(b, via=a)] if guided else [info_a, info_b]
+        left, right = current
+        for h, info, need in (
+            (a, left, ("personal-vpn-ipv6", "personal-vpn-relay", "personal-vpn-georoute")),
+            (
+                b,
+                right,
+                (
+                    "personal-awg",
+                    "personal-xray",
+                    "personal-vpn-georoute",
+                    "personal-vpn-geo-refresh.timer",
+                ),
+            ),
+        ):
+            inactive = [x for x in need if not info["legacy_active"].get(x)]
+            if inactive:
+                raise RuntimeError(h.role + ": inactive services: " + ", ".join(inactive))
+
     if guided:
         complete = all(i["complete"] for i in (info_a, info_b))
         owner_key = (folder / "device.json").is_file()
@@ -346,23 +487,6 @@ def execute(args, ask, root, last, hosts, progress=None):
     if args.command == "plan":
         print("Found an existing installation." if known else "The setup plan is ready.")
         return
-    if layout == "legacy":
-        for h, info, need in (
-            (a, info_a, ("personal-vpn-ipv6", "personal-vpn-relay", "personal-vpn-georoute")),
-            (
-                b,
-                info_b,
-                (
-                    "personal-awg",
-                    "personal-xray",
-                    "personal-vpn-georoute",
-                    "personal-vpn-geo-refresh.timer",
-                ),
-            ),
-        ):
-            inactive = [x for x in need if not info["legacy_active"].get(x)]
-            if inactive and args.command != "rollback":
-                raise RuntimeError(h.role + ": inactive services: " + ", ".join(inactive))
     if args.command == "rollback":
         if not args.yes and ask("Type ROLLBACK to remove the VPN from this pair") not in (
             "ROLLBACK",
@@ -399,33 +523,62 @@ def execute(args, ask, root, last, hosts, progress=None):
                     print(h.role, h.rpc("rollback", d)["archive"])
         return
     if args.command == "status" or layout == "legacy" and args.command == "install":
-        if layout == "new":
-            for h, info in zip(hosts, (info_a, info_b)):
-                wanted = (
-                    {"net", "site", "relay"}
-                    if h.role == "A"
-                    else {"net", "site", "xray", "awg", "country.timer"}
+
+        def check_services():
+            if layout == "new":
+                current = (
+                    [discover(a, p["b6"], via=b), discover(b, via=a)]
+                    if guided
+                    else [info_a, info_b]
                 )
-                if not wanted.issubset(info["units"]):
-                    raise RuntimeError(
-                        h.role + ": inactive services: " + ", ".join(wanted - set(info["units"]))
+                for h, info in zip(hosts, current):
+                    wanted = (
+                        {"net", "site", "relay"}
+                        if h.role == "A"
+                        else {"net", "site", "xray", "awg", "country.timer"}
                     )
-        try:
+                    if not wanted.issubset(info["units"]):
+                        raise RuntimeError(
+                            h.role
+                            + ": inactive services: "
+                            + ", ".join(wanted - set(info["units"]))
+                        )
+            else:
+                check_legacy()
             verify_servers(hosts, p, layout)
-        except (OSError, RuntimeError, subprocess.CalledProcessError):
-            if guided:
-                firewall_help(p)
-            raise
+
+        if guided:
+            steps.run(3, check_services, "services", "Checking the installed VPN services…")
+        else:
+            check_services()
         if layout == "legacy":
             print("The original installation is running. Use your existing device profiles.")
         private(root / "hosts.json", json.dumps(last))
-        return SetupResult() if guided else None
+        if guided:
+            folder = owner_folder(root, pair)
+            if all((folder / name).is_file() for name in ("A-Xray.txt", "A-AmneziaVPN.conf")):
+
+                def test_existing():
+                    for protocol in ("tcp", "udp"):
+                        verify_endpoint(folder, p, protocol)
+                    verify_clients(hosts, p, layout, args, folder, ensure(root / "cache"))
+
+                steps.run(4, test_existing, "client")
+                return SetupResult(folder)
+            print(
+                "4 of 4 · Internet access untested. Select owner profiles in Fix connection.",
+                flush=True,
+            )
+            return SetupResult()
+        return
     profiles = (
         owner_folder(root, pair, args.profiles_dir)
         if args.command == "check"
         else folder / "profiles"
     )
     if args.command == "check":
+        if layout == "legacy":
+            check_legacy()
         if not (profiles / "A-Xray.txt").is_file():
             raise ValueError(
                 "Set --profiles-dir to the folder containing A-Xray.txt and A-AmneziaVPN.conf."
@@ -435,44 +588,69 @@ def execute(args, ask, root, last, hosts, progress=None):
         return
     if args.profiles_dir:
         raise ValueError("Use --profiles-dir with check. Setup saves keys under --state-dir.")
-    make_private_subdir(folder)
-    keyfile = folder / "device.json"
-    if any(flags) and not keyfile.exists():
-        raise ValueError(f"Restore {keyfile} from the computer that started this setup.")
-    bins = ensure(root / "cache")
-    if not keyfile.is_file():
-        private(
-            keyfile,
-            subprocess.check_output([str(local_binary(bins, "probe")), "keygen"], text=True),
+
+    def provision():
+        # A retry reads fresh ownership and phase receipts before performing any writes.
+        fresh_a, fresh_b = (
+            (discover(a, p["b6"], via=b), discover(b, via=a)) if guided else (info_a, info_b)
         )
-    client = json.loads(keyfile.read_text())
-    if any(d and d["client_public"] != client["public"] for d in flags):
-        raise ValueError("The device key on this computer differs from the registered key.")
-    deps = {
-        h.role: {
-            "format": 1,
-            "role": h.role,
-            "pair": pair,
-            "plan": p,
-            "client_public": client["public"],
+        inventory = {"A": fresh_a, "B": fresh_b}
+        if pair_id(fresh_a, fresh_b) != pair:
+            raise ValueError("Server identities changed. Review your servers again.")
+        flags = [fresh_a["owned"], fresh_b["owned"]]
+        if any(
+            d and (d.get("pair") != pair or d.get("role") != h.role or d.get("plan") != p)
+            for h, d in zip(hosts, flags)
+        ):
+            raise ValueError("The server plan changed. Review your servers again.")
+        complete = all(h["complete"] for h in inventory.values())
+        make_private_subdir(folder)
+        keyfile = folder / "device.json"
+        if any(flags) and not keyfile.exists():
+            raise ValueError(f"Restore {keyfile} from the computer that started this setup.")
+        bins = ensure(root / "cache")
+        if not keyfile.is_file():
+            private(
+                keyfile,
+                subprocess.check_output([str(local_binary(bins, "probe")), "keygen"], text=True),
+            )
+        client = json.loads(keyfile.read_text())
+        if any(d and d["client_public"] != client["public"] for d in flags):
+            raise ValueError("The device key on this computer differs from the registered key.")
+        deps = {
+            h.role: {
+                "format": 1,
+                "role": h.role,
+                "pair": pair,
+                "plan": p,
+                "client_public": client["public"],
+            }
+            for h in hosts
         }
-        for h in hosts
-    }
-    complete = all(i["complete"] for i in (info_a, info_b))
-    server = b.rpc("export", deps["B"]) if complete else install(hosts, p, deps, bins)
-    export(profiles, p, client, server)
-    private(root / "hosts.json", json.dumps(last))
-    print("Profiles saved in", profiles, flush=True)
-    try:
+        server = (
+            b.rpc("export", deps["B"]) if complete else install(hosts, p, deps, bins, inventory)
+        )
+        export(profiles, p, client, server)
+        private(root / "hosts.json", json.dumps(last))
+        print("Profiles saved in", profiles, flush=True)
         if complete:
             verify_servers(hosts, p, layout)
-        if guided or not args.skip_client_check:
-            verify_clients(hosts, p, layout, args, profiles, bins, args.backup)
-    except (OSError, RuntimeError, subprocess.CalledProcessError):
-        if guided:
-            print("Your profiles are saved. Reopen setup on this computer to repeat the checks.")
-            firewall_help(p)
-        raise
+        return bins
+
+    bins = (
+        steps.run(3, provision, "services", "Installing or checking your VPN services…")
+        if guided
+        else provision()
+    )
+    if guided:
+        steps.run(
+            4,
+            lambda: verify_clients(hosts, p, layout, args, profiles, bins, args.backup),
+            "client",
+            "Profiles are saved. You can repeat the checks from this step.",
+        )
+    elif not args.skip_client_check:
+        verify_clients(hosts, p, layout, args, profiles, bins, args.backup)
     if guided:
         return SetupResult(profiles)
     print("To connect with AmneziaVPN, import", profiles / "A-AmneziaVPN.conf", flush=True)
@@ -522,6 +700,8 @@ def main():
         def perform(
             command, device=None, devices=None, progress=None, connection=None, review=None
         ):
+            if command == "app-state":
+                return root
             if command in ("backup-export", "backup-restore"):
                 from portable import export_backup, restore_backup
 
@@ -547,7 +727,12 @@ def main():
             finally:
                 saved.update(selected_hosts())
 
-        return run(perform, saved)
+        return run(
+            perform,
+            saved,
+            last_check=lambda: read_check(root, saved),
+            draft=lambda: read_draft(root),
+        )
     if args.command in ("share", "revoke"):
         args.device = label(args.device or ask("Device name (e.g. Alex Phone)"))
     if args.command == "share-batch":
@@ -632,8 +817,64 @@ def run_command(args, root, batch, ask, progress):
             host_type(k.upper(), names[k], names[k + "_port"], names["ssh_config"], sockets, batch)
             for k in ("a", "b")
         ]
+        operation = args.command
+        draft_path = root / "setup-draft.json"
+        if operation == "setup":
+            endpoints = {k: names[k] for k in ("a", "b", "a_port", "b_port")}
+            old = read_draft(root)
+            if old.get("endpoints") == endpoints:
+                for key in ("a_v6", "a_gateway"):
+                    if not getattr(args, key) and old.get(key):
+                        setattr(args, key, old[key])
+
+            def checkpoint(number):
+                data = {"endpoints": endpoints, "step": number}
+                for key in ("a_v6", "a_gateway"):
+                    if getattr(args, key):
+                        data[key] = getattr(args, key)
+                private(draft_path, json.dumps(data))
+
+            args.review.checkpoint = checkpoint
         try:
-            return execute(args, ask, root, names, hosts, progress)
+            result = execute(args, ask, root, names, hosts, progress)
+            if operation == "setup":
+                draft_path.unlink(missing_ok=True)
+            if operation == "diagnose":
+                if all(row["ok"] for row in result):
+                    record_check(root, names, "servers", True)
+                    record_check(root, names, "setup", True)
+                record_check(root, names, "connection", all(row["ok"] for row in result))
+            elif operation == "setup" and result is not None:
+                record_check(root, names, "setup", True)
+                record_check(root, names, "servers", True)
+                if result.profiles:
+                    record_check(root, names, "connection", True)
+            elif (
+                operation == "rollback"
+                or operation == "status"
+                and not getattr(args, "installed", False)
+            ):
+                from home import pair_file
+
+                pair_file(root, names).unlink(missing_ok=True)
+                record_check(root, names, "setup", False)
+            elif operation in ("check", "status") and getattr(args, "installed", False):
+                record_check(root, names, "servers", True)
+                if operation == "check":
+                    record_check(root, names, "connection", True)
+            return result
+        except StepStopped as stop:
+            checkpoint(stop.number)
+            record_check(root, names, "connection" if stop.number == 4 else "setup", False)
+            if stop.number == 4:
+                record_check(root, names, "setup", True)
+                record_check(root, names, "servers", True)
+            raise
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            if operation in ("check", "diagnose", "status", "setup"):
+                kind = {"status": "servers", "setup": "setup"}.get(operation, "connection")
+                record_check(root, names, kind, False)
+            raise
         finally:
             for h in hosts:
                 h.close()

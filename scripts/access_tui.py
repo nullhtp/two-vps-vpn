@@ -3,10 +3,14 @@
 import subprocess
 
 from controller import open_folder
-from diagnostics import report
-from pathlib import Path
 from guest_node import label
-from guests import MAX_DEVICES, BatchResult, device_names, names_from_file, numbered_names
+from guests import (
+    MAX_DEVICES,
+    BatchResult,
+    device_names,
+    names_from_file,
+    numbered_names,
+)
 from setup_wizard import setup
 from terminal_ui import ListCursor, Screen, read_report, terminal_display
 
@@ -297,34 +301,41 @@ def batch_results(screen, perform, names):
                 break
 
 
-def run(perform, saved=None):
+def run(perform, saved=None, last_check=None, draft=None):
+    from home import home_view
+
     saved = {} if saved is None else saved
     setup_defaults = dict(saved)
-    focus = 0 if saved else 4
+    focus, previous_primary = None, None
     with terminal_display() as ansi:
         screen = Screen(ansi)
         while True:
-            if saved.get("a") and saved.get("b"):
-                a, b = (saved[k].rsplit("@", 1)[-1] for k in ("a", "b"))
-                context = f"Server pair   A · {a}     B · {b}"
-            else:
-                context = "Start with server setup. Have both logins ready."
+            primary, title, context = home_view(saved, last_check() if last_check else {})
+            pending = draft() if draft else {}
+            if pending:
+                context += "\nSetup can continue at the last unfinished step."
+                if pending["step"] < 4 or not saved.get("a"):
+                    primary, title = 4, "Set up my VPN"
+            if focus is None or primary != previous_primary:
+                focus = primary
+            previous_primary = primary
             action = screen.choose(
-                "Your VPN",
+                title,
                 [
-                    "Create or reopen a profile",
+                    "Connect a device",
                     "Browse active devices",
                     "Revoke access",
                     "Create profiles in bulk",
                     "Set up my VPN on two servers",
-                    "Why can’t I connect?",
+                    "Fix connection",
                     "Which exit does a website use?",
                     "Backup and maintenance",
+                    "Update VPN Access",
                 ],
                 context,
                 back="Quit",
                 initial=focus,
-                section="Home",
+                section="Your VPN  /  Next step",
                 groups={0: "Device access", 4: "Servers"},
                 hints=[
                     "One phone or computer",
@@ -335,13 +346,18 @@ def run(perform, saved=None):
                     "Test both profiles from this computer",
                     "Look up a domain, URL or IP",
                     "Move to a new computer and manage servers",
+                    "Update or restore the app on this computer",
                 ],
             )
             if action is None:
                 return
             focus = action
             try:
-                if action == 7:
+                if action == 8:
+                    from app_update_ui import app_updates
+
+                    app_updates(screen, perform("app-state"))
+                elif action == 7:
                     from maintenance_ui import maintenance
 
                     maintenance(screen, perform)
@@ -351,21 +367,11 @@ def run(perform, saved=None):
                     if destination:
                         read_report(screen, "Website route", perform("route", device=destination))
                 elif action == 5:
-                    screen.heading("Check my connection")
-                    rows = perform("diagnose")
-                    working = [row for row in rows if row["ok"]]
-                    read_report(screen, "Connection results", report(rows))
-                    if working:
-                        choice = screen.choose(
-                            "Tested profiles",
-                            ["Open folder for " + Path(row["file"]).name for row in working]
-                            + ["Back"],
-                            initial=len(working),
-                        )
-                        if choice is not None and choice < len(working):
-                            open_folder(Path(working[choice]["file"]).parent)
+                    from recovery_ui import diagnostic_flow
+
+                    diagnostic_flow(screen, perform)
                 elif action == 4:
-                    if setup(screen, perform, setup_defaults):
+                    if setup(screen, perform, setup_defaults, pending):
                         focus = 0
                 elif action == 3:
                     names = batch_input(screen)

@@ -37,6 +37,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: native-*
@@ -51,4 +54,4 @@ jobs:
           cat *.sha256 > SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 6
           sha256sum -c SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "VPN Access $TAG" --notes 'Download the archive for your operating system and processor. Extract it and open VPNAccess (on Mac, open Open VPN Access.command). Includes Python, phone QR codes, encrypted backups, diagnostics and maintenance.' *.tar.gz *.zip SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "VPN Access $TAG" --notes-file "../packaging/release-notes.md" *.tar.gz *.zip SHA256SUMS

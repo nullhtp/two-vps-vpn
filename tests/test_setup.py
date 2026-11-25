@@ -41,6 +41,8 @@ class SetupTest(unittest.TestCase):
         def read(script, *args, **kw):
             if script == "discover.py":
                 return self.info[role]
+            if script == "path_check.py":
+                return {"path": "open"}
             self.assertEqual(script, "audit.py")
             return {"handshake_age": 1} if args[2] in ("wait", "health") else []
 
@@ -59,17 +61,24 @@ class SetupTest(unittest.TestCase):
 
         return Mock(role=role, read=read, rpc=rpc, observe_ingress=lambda *a: nullcontext())
 
-    def run_setup(self, accept=True, fail_test=False, reaches_review=True):
+    def run_setup(self, accept=True, fail_test=False, reaches_review=True, retry=False):
         output = io.StringIO()
         review = "1" if accept else "q"
         answers = ["192.0.2.1:2201", "alice", "192.0.2.2", "bob"]
         if fail_test or not reaches_review:
             answers.append("")
         keys = ["5"]
+        if (self.state / "setup-draft.json").exists():
+            keys.append("1")
+            answers = []
         if reaches_review:
             keys.append(review)
-        if reaches_review and accept and not fail_test:
+        if retry:
+            keys.append("1")
+        if reaches_review and accept and (not fail_test or retry):
             keys.append("\r")
+        elif fail_test or not reaches_review:
+            keys.append("q")
         keys = iter(keys + ["q"])
         output.isatty = lambda: True
         with (
@@ -90,7 +99,13 @@ class SetupTest(unittest.TestCase):
             patch("cli.xray") as xray,
             patch(
                 "cli.amnezia",
-                side_effect=RuntimeError("test connection failed") if fail_test else None,
+                side_effect=(
+                    [RuntimeError("test connection failed"), None]
+                    if retry
+                    else RuntimeError("test connection failed")
+                )
+                if fail_test
+                else None,
             ) as awg,
             redirect_stdout(output),
         ):
@@ -129,6 +144,16 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(
             previous, {p.name: p.read_bytes() for p in self.state.glob("*/profiles/*")}
         )
+
+    def test_retry_internet_step_does_not_provision_again(self):
+        out, counts = self.run_setup(fail_test=True, retry=True)
+        self.assertEqual(counts, [1, 1, 2, 2])
+        self.assertIn("Both VPN connections passed", out)
+        for role in "AB":
+            self.assertEqual(
+                [a for r, a in self.actions if r == role], ["prepare", "setup", "start", "commit"]
+            )
+        self.assertFalse((self.state / "setup-draft.json").exists())
 
     def test_cancel_at_review_has_no_install_side_effect(self):
         out, counts = self.run_setup(accept=False)

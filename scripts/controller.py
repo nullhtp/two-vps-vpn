@@ -1,13 +1,13 @@
 """Private local state and locking on the computer that issues profiles."""
 
-from contextlib import contextmanager
 import errno
 import os
-from pathlib import Path
 import platform
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 
 def state_directory():
@@ -93,3 +93,37 @@ def open_folder(path):
     else:
         opener = "open" if sys.platform == "darwin" else "xdg-open"
         subprocess.run([opener, str(path)], check=True)
+
+
+def copy_text(value):
+    """Send plain text to a local clipboard over stdin."""
+    import shutil
+
+    if sys.platform == "darwin":
+        commands = [["pbcopy"]]
+    elif os.name == "nt":
+        script = "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); Set-Clipboard -Value ([Console]::In.ReadToEnd())"
+        commands = [["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]]
+    else:
+        commands = []
+        if os.environ.get("WAYLAND_DISPLAY"):
+            commands.append(["wl-copy"])
+        if os.environ.get("DISPLAY"):
+            commands.extend(
+                [["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+            )
+    for command in commands:
+        if shutil.which(command[0]):
+            try:
+                result = subprocess.run(
+                    command,
+                    input=value.encode("utf-8"),
+                    timeout=8,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if result.returncode == 0:
+                return True
+    return False

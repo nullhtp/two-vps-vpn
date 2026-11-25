@@ -50,8 +50,14 @@ def client():
 
     profiles.private = trace_client
 
+    need_retry = True
+
     def lab_targets(self, script, *args, **kw):
+        nonlocal need_retry
         if script == "audit.py" and args[2] == "v4":
+            if need_retry and sys.argv[1] == "access":
+                need_retry = False
+                raise TimeoutError("Simulated first internet check timeout")
             run(
                 "docker",
                 "exec",
@@ -180,10 +186,16 @@ def drive(folder, passwords):
         assert set(seen) == {0, 1, 2}, seen
         proc.expect_exact("Esc/Q Back")
         proc.send("1")
+        proc.expect_exact("Internet access needs attention", timeout=720)
+        before_retry = proc.before
+        proc.expect_exact("Esc/Q Back")
+        proc.send("1")
         result = proc.expect(
             ["Both VPN connections passed the internet test.", "Error:", pexpect.EOF], timeout=720
         )
         transcript = proc.before
+        assert "Installing software on server" not in transcript
+        assert before_retry.count("Installing software on server") == 2
         if result != 0:
             proc.expect([r"Press Enter to return", pexpect.EOF], timeout=10)
             raise AssertionError("Clean setup failed:\n" + transcript[-2500:] + proc.before[-1800:])

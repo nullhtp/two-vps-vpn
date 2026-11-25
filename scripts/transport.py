@@ -150,7 +150,7 @@ class Host:
                 not select.select([proc.stdout], [], [], 15)[0]
                 or proc.stdout.readline().strip() != b"READY"
             ):
-                raise RuntimeError("Server B could not start the IPv6 connection check.")
+                raise RuntimeError(f"Server {self.role} could not start its packet check.")
             try:
                 yield
             finally:

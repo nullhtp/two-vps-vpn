@@ -11,6 +11,11 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from app_version import VERSION
+
+if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME") != VERSION:
+    raise ValueError("The embedded application version must match the release tag.")
 system = platform.system()
 arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}[
     platform.machine().lower()
@@ -78,5 +83,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 )
                 launcher.chmod(0o755)
                 t.add(launcher, name + "/" + launcher.name)
+    subprocess.run(
+        [sys.executable, "-B", str(ROOT / "tests/native_update.py"), str(archive)], check=True
+    )
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / (archive.name + ".sha256")).write_text(f"{digest}  {archive.name}\n", encoding="ascii")

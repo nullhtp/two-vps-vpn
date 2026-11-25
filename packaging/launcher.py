@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from cli import entry
+from app_update import launch
 
 if sys.platform == "win32":
     for stream in (sys.stdin, sys.stdout, sys.stderr):
@@ -51,4 +52,4 @@ if len(sys.argv) == 1:
             if terminal:
                 sys.exit(subprocess.call([terminal, flag, sys.executable, "access"]))
     sys.argv.append("access")
-entry()
+launch(entry)

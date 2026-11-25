@@ -25,6 +25,8 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r packaging/runtime.txt
           python -m pip install --only-binary=:all: pillow zxing-cpp
           python -B -m unittest discover -s tests -p test_operator.py -v
+      - name: Verify guided recovery and the local application updater
+        run: python -B -m unittest discover -s tests -p test_guided_recovery.py -v
       - name: Check the access manager on this OS
         run: python -B -m unittest discover -s tests -p test_access.py -v
       - name: Check first-time setup on this OS

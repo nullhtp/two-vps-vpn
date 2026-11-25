@@ -83,6 +83,7 @@ def main():
         else None
     )
     result["foreign_dir"] = base.exists() and not result["owned"]
+    result["phase"] = next((phase for phase in ("configured", "prepared") if (base / phase).is_file()), None)
     result["complete"] = (base / "complete").exists()
     result["legacy"] = None
     if Path("/opt/personal-vpn-relay/nginx.conf").is_file():

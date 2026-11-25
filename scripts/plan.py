@@ -4,6 +4,8 @@ import hashlib
 import ipaddress as ip
 import re
 
+from issues import ProviderSettingsError
+
 BLOCKS = tuple(
     map(
         ip.ip_network,
@@ -52,6 +54,10 @@ def choose(host, family, explicit, role, ask=None):
     if len(rows) == 1:
         return rows[0]
     if not rows:
+        if family == 6:
+            raise ProviderSettingsError(
+                role, "address", f"Ask the provider to assign and enable IPv6 on server {role}."
+            )
         raise ValueError(
             f"Server {role} needs a public IPv{family}. Ask the provider to assign and enable IPv{family} on server {role}, then reopen setup."
         )
@@ -152,13 +158,39 @@ def fresh(a, b, args, ask):
             "Server A has no public IPv6 configured. Paste its assigned IPv6 from the provider's network panel (blank if none)"
         )
         if not v6:
-            raise ValueError(
-                "Ask the provider to enable public IPv6 on server A and supply its address, prefix length and gateway. Then reopen setup."
+            raise ProviderSettingsError(
+                "A",
+                "address",
+                "Ask the provider to enable public IPv6 on server A and supply its address, prefix length and gateway.",
             )
-        if "/" not in v6:
-            ip.IPv6Address(v6)
-            prefix = ask("Copy the IPv6 prefix length for server A from that panel (e.g. 48 or 64)")
-            v6 += "/" + prefix.lstrip("/")
+    if v6 and not addresses(a, 6) and "/" not in v6 and guided_ask:
+        try:
+            args.a_v6 = str(ip.IPv6Address(v6))
+        except ValueError:
+            raise ProviderSettingsError(
+                "A", "address", "Copy the full IPv6 address for server A from its provider panel."
+            ) from None
+        prefix = ask(
+            "Copy the IPv6 prefix length for server A from that panel (e.g. 48 or 64)"
+        ).lstrip("/")
+        if not prefix.isascii() or not prefix.isdigit() or len(prefix) > 3 or int(prefix) > 128:
+            raise ProviderSettingsError(
+                "A", "prefix", "Ask the provider for server A's IPv6 prefix length (0 to 128)."
+            )
+        v6 += "/" + prefix
+    if v6 and guided_ask:
+        try:
+            selected_v6 = ip.IPv6Interface(v6)
+            if selected_v6.ip not in ip.ip_network("2000::/3"):
+                raise ValueError
+        except ValueError:
+            args.a_v6 = None
+            raise ProviderSettingsError(
+                "A",
+                "address",
+                "Copy the public IPv6 address and prefix for server A from its provider panel.",
+            ) from None
+        args.a_v6 = v6
     p["add_v6"] = False
     p["a_prefix"] = 128
     if v6 and str(ip.ip_interface(v6).ip) not in dict(addresses(a, 6)):
@@ -178,8 +210,20 @@ def fresh(a, b, args, ask):
     if not gateway and not default:
         gateway = ask("Copy the IPv6 gateway for server A from the provider's network panel")
         if not gateway:
-            raise ValueError("Ask the provider for server A's IPv6 gateway, then reopen setup.")
-    p["gateway"] = str(ip.IPv6Address(gateway)) if gateway else ""
+            raise ProviderSettingsError(
+                "A", "gateway", "Ask the provider for server A's IPv6 gateway."
+            )
+    try:
+        p["gateway"] = str(ip.IPv6Address(gateway)) if gateway else ""
+    except ValueError:
+        if not guided_ask:
+            raise
+        args.a_gateway = None
+        raise ProviderSettingsError(
+            "A", "gateway", "Copy the IPv6 gateway for server A from its provider panel."
+        ) from None
+    if guided_ask and gateway:
+        args.a_gateway = p["gateway"]
     p["add_peer_route"] = (
         p["add_v6"]
         or selected.get("dev") != p["aif6"]

@@ -2,23 +2,24 @@
 
 import base64
 import configparser
+import http.client
 import ipaddress
 import json
 import os
 import platform
-from pathlib import Path
 import re
 import socket
 import ssl
-import http.client
 import subprocess
 import tempfile
 import time
-from urllib.parse import urlencode, urlsplit, parse_qs
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 
-from configs import AWG, kv
 from assets import local_binary
+from configs import AWG, kv
 from controller import make_private_subdir
+from issues import CheckIssue
 
 
 def has_address(body, expected):
@@ -209,12 +210,20 @@ def xray(folder, role, bins, targets, uplink=None):
                     stdout=subprocess.PIPE,
                 )
                 if result.returncode:
-                    raise RuntimeError(
-                        f"Could not load {target['Host']} through Xray (curl error {result.returncode})."
-                    )
+                    failure = {
+                        6: "dns",
+                        22: "http",
+                        28: "timeout",
+                        51: "certificate",
+                        60: "certificate",
+                        77: "certificate",
+                    }
+                    raise CheckIssue(failure.get(result.returncode, "client"))
                 body, code = result.stdout.rsplit(b"\n", 1)
-                if code != b"200" or not has_address(body, target["Expect"]):
-                    raise RuntimeError("The exit address did not match for " + target["Host"])
+                if code != b"200":
+                    raise CheckIssue("http")
+                if not has_address(body, target["Expect"]):
+                    raise CheckIssue("exit")
                 print(target["Host"], "→", target["Expect"], "(HTTPS 200)", flush=True)
         finally:
             proc.terminate()
@@ -267,7 +276,15 @@ def amnezia(folder, role, bins, targets, dual, uplink=None):
         "Interface": uplink or "",
         "Targets": targets,
     }
-    subprocess.run([str(local_binary(bins, "probe"))], input=json.dumps(job).encode(), check=True)
+    proc = subprocess.run(
+        [str(local_binary(bins, "probe"))], input=json.dumps(job).encode(), stderr=subprocess.PIPE
+    )
+    if proc.returncode:
+        raise CheckIssue(
+            {20: "certificate", 21: "timeout", 22: "http", 23: "exit", 24: "dns"}.get(
+                proc.returncode, "client"
+            )
+        )
 
 
 def client_tls_context():
@@ -303,6 +320,8 @@ def active_mac(interface, targets):
                 tls.sendall(msg.encode())
                 resp = http.client.HTTPResponse(tls)
                 resp.begin()
-                if resp.status != 200 or not has_address(resp.read(2 << 20), target["Expect"]):
-                    raise RuntimeError("The exit address did not match for " + target["Host"])
+                if resp.status != 200:
+                    raise CheckIssue("http")
+                if not has_address(resp.read(2 << 20), target["Expect"]):
+                    raise CheckIssue("exit")
                 print(target["Host"], "→", target["Expect"], "(HTTPS 200)", flush=True)

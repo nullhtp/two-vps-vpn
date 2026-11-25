@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,9 @@ func containsAddress(body []byte, expected string) bool {
 	return false
 }
 
+var errStatus = errors.New("test website returned an HTTP error")
+var errExit = errors.New("unexpected exit address")
+
 func check(t target, dial dialFunc) error {
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dial(ctx, "tcp", net.JoinHostPort(t.IP, "443"))
@@ -79,8 +83,11 @@ func check(t target, dial dialFunc) error {
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != 200 || !containsAddress(body, t.Expect) {
-		return fmt.Errorf("%s: HTTP %d, expected exit address %s is missing from the response", t.Host, resp.StatusCode, t.Expect)
+	if resp.StatusCode != 200 {
+		return errStatus
+	}
+	if !containsAddress(body, t.Expect) {
+		return errExit
 	}
 	fmt.Printf("%s → %s (HTTPS %d)\n", t.Host, t.Expect, resp.StatusCode)
 	return nil
@@ -126,6 +133,22 @@ func run() error {
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		var certificate *tls.CertificateVerificationError
+		var timed net.Error
+		var dns *net.DNSError
+		switch {
+		case errors.As(err, &certificate):
+			os.Exit(20)
+		case errors.As(err, &dns):
+			os.Exit(24)
+		case errors.As(err, &timed) && timed.Timeout():
+			os.Exit(21)
+		case errors.Is(err, errStatus):
+			os.Exit(22)
+		case errors.Is(err, errExit):
+			os.Exit(23)
+		default:
+			os.Exit(1)
+		}
 	}
 }
