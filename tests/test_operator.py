@@ -67,7 +67,9 @@ class OperatorFeatures(unittest.TestCase):
         ):
             with patch.dict(os.environ, {}, clear=True):
                 context = client_tls_context()
-                context.load_verify_locations.assert_called_once_with(cafile="/etc/ssl/cert.pem")
+                context.load_verify_locations.assert_called_once_with(
+                    cafile=str(Path("/etc/ssl/cert.pem"))
+                )
             make.return_value.reset_mock()
             with patch.dict(os.environ, {"SSL_CERT_FILE": "/custom/trust.pem"}, clear=True):
                 self.assertIs(client_tls_context(), make.return_value)
