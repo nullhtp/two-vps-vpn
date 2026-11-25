@@ -15,22 +15,12 @@ import threading
 import warnings
 
 from transport import Host, ROOT, network_failure
-
-
-PROMPT = "TVPN ADMIN PASSWORD"
+from ssh_channel import ADMIN_PROMPT, RUN_SOURCE
 
 
 def start_command():
     source = base64.b64encode((ROOT / "scripts/ssh_channel.py").read_bytes()).decode("ascii")
-    program = shlex.quote("import base64;exec(base64.b64decode('" + source + "'))")
-    # sudo emits a distinct prompt on stderr only when it actually needs a password.
-    return (
-        'if ! command -v python3 >/dev/null; then echo "Python 3 is missing on this server." >&2; exit 1; fi; '
-        'if [ "$(id -u)" = 0 ]; then set --; else set -- sudo -S -p '
-        + shlex.quote(PROMPT + "\n")
-        + ' --; fi; exec "$@" python3 -u -c '
-        + program
-    )
+    return "exec python3 -u -c " + shlex.quote(RUN_SOURCE) + " " + source
 
 
 class LoginSession(Host):
@@ -62,7 +52,7 @@ class LoginSession(Host):
         def stderr():
             for raw in proc.stderr:
                 text = raw.decode(errors="replace").rstrip()
-                if text.endswith(PROMPT):
+                if text.endswith(ADMIN_PROMPT):
                     events.put("password")
                 else:
                     self.errors.append(text)
@@ -112,11 +102,13 @@ class LoginSession(Host):
 
     def connect(self, via=None):
         if self.proc is not None:
-            return
+            if self.ready and self.proc.poll() is None:
+                return
+            self._close_process()
         if self._start():
             return
         message = "\n".join(self.errors).encode()
-        if via and self.proc.returncode == 255 and network_failure(message):
+        if via and not self.jump_via and self.proc.returncode == 255 and network_failure(message):
             self._close_process()
             via.connect()
             self.use_jump(via)
@@ -137,6 +129,8 @@ class LoginSession(Host):
             hint = (
                 "Use the provider's web console to change the expired password, then reopen setup."
             )
+        elif b"python3" in message.lower() and b"not found" in message.lower():
+            hint = "Ask your provider to install Python 3 on this server, then reopen setup."
         else:
             hint = "Check the login and password. The account needs administrator access (root or sudo) on Ubuntu."
         raise RuntimeError(f"Could not sign in to server {self.role}. {hint}")
@@ -146,25 +140,34 @@ class LoginSession(Host):
         self.errors.clear()
         is_bytes = isinstance(payload, bytes)
         length = len(payload) if is_bytes else os.fstat(payload.fileno()).st_size - payload.tell()
-        self.proc.stdin.write(json.dumps([task, args, length]).encode() + b"\n")
-        if is_bytes:
-            self.proc.stdin.write(payload)
-        else:
-            shutil.copyfileobj(payload, self.proc.stdin, length=1024 * 1024)
-        self.proc.stdin.flush()
-        response = self.proc.stdout.readline()
-        if not response:
+        try:
+            self.proc.stdin.write(json.dumps([task, args, length]).encode() + b"\n")
+            if is_bytes:
+                self.proc.stdin.write(payload)
+            else:
+                shutil.copyfileobj(payload, self.proc.stdin, length=1024 * 1024)
+            self.proc.stdin.flush()
+            response = self.proc.stdout.readline()
+            if not response:
+                raise EOFError
+            code, value = json.loads(response)
+            out = base64.b64decode(value, validate=True)
+        except (EOFError, OSError, ValueError) as exc:
+            self._close_process()
             raise RuntimeError(
                 f"Lost the connection to server {self.role}. Check the network, then reopen setup to continue."
-            )
-        code, value = json.loads(response)
+            ) from exc
+        except KeyboardInterrupt:
+            # A partial request or unread reply cannot be reused for cleanup or another mutation.
+            self._close_process()
+            raise
         if code:
             detail = "\n".join(list(self.errors)[-3:])
             raise RuntimeError(
                 f"Server {self.role} could not finish this step (exit {code})."
                 + ("\n" + detail if detail else "")
             )
-        return base64.b64decode(value, validate=True)
+        return out
 
     def read(self, script, *args, via=None, retry=True):
         self.connect(via)

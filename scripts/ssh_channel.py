@@ -2,14 +2,17 @@
 
 import base64
 import json
+import os
 import select
 import subprocess
 import sys
 import tempfile
 
 
+RUN_SOURCE = "import base64,sys;exec(base64.b64decode(sys.argv[1]))"
+ADMIN_PROMPT = "TVPN ADMIN PASSWORD"
 DEPLOY = (
-    'set -eu; umask 077; d=$(mktemp -d /var/tmp/two-vps.XXXXXXXX); '
+    "set -eu; umask 077; d=$(mktemp -d /var/tmp/two-vps.XXXXXXXX); "
     'trap \'rm -rf -- "$d"\' EXIT; tar -xzf - -C "$d"; python3 "$d/node.py"'
 )
 
@@ -68,4 +71,21 @@ def serve():
 
 
 if __name__ == "__main__":
+    if os.geteuid() != 0:
+        # The distinct stderr prompt is emitted only if sudo needs the login password.
+        os.execvp(
+            "sudo",
+            [
+                "sudo",
+                "-S",
+                "-p",
+                ADMIN_PROMPT + "\n",
+                "--",
+                sys.executable,
+                "-u",
+                "-c",
+                RUN_SOURCE,
+                sys.argv[1],
+            ],
+        )
     serve()

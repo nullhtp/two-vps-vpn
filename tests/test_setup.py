@@ -174,3 +174,17 @@ class SetupTest(unittest.TestCase):
         self.assertIn("enable IPv6 on server B", out)
         self.assertEqual(counts, [0, 0, 0, 0])
         self.assertEqual(self.actions, [])
+
+    def test_incomplete_ssh_reply_closes_session_without_replaying_install(self):
+        session = LoginSession("B", "root@192.0.2.2", 22, None, self.state.parent, True)
+        process = Mock(stdin=io.BytesIO(), stdout=io.BytesIO(b"["))
+        session.proc = process
+        with (
+            patch.object(session, "connect") as connect,
+            patch.object(session, "_close_process") as close,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Lost the connection to server B"):
+                session.request("deploy", payload=b"bundle")
+        connect.assert_called_once()
+        close.assert_called_once()
+        self.assertEqual(process.stdin.getvalue(), b'["deploy", [], 6]\nbundle')

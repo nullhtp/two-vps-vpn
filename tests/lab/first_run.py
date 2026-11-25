@@ -1,6 +1,7 @@
 """Manual CI integration test on two disposable Ubuntu systems. Uses no production credentials."""
 
 import http.server
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -15,7 +16,9 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 NET = "vpn-setup-lab"
 SERVERS = {"a": ("192.0.2.21", "vpnsetupuser"), "b": ("192.0.2.22", "root")}
-RU, WORLD = "192.0.2.3", "192.0.2.4"
+# Two /32 aliases on the disposable runner's bridge. Xray blocks TEST-NET as
+# a private destination; these globally scoped AS112 addresses remain on the bridge.
+RU, WORLD = "192.31.196.3", "192.31.196.4"
 
 
 def run(*args, **kw):
@@ -63,10 +66,37 @@ def client():
                 RU,
                 "}",
             )
-            return [
+            fixtures = [
                 dict(Host=h + ".vpn.test", IP=ip, Path="/", Expect=SERVERS[role][0])
                 for h, ip, role in (("ru", RU, "a"), ("world", WORLD, "b"))
             ]
+            # Both containers share the CI host's public NAT. Also exercise the real
+            # internet, using B's independently measured public address for comparison.
+            host = "api.ipify.org"
+            on_b = ["docker", "exec", NET + "-b"]
+            address = run(
+                *on_b, "getent", "ahostsv4", host, capture_output=True, text=True
+            ).stdout.split()[0]
+            seen = run(
+                *on_b,
+                "curl",
+                "-4fsS",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "15",
+                "--retry",
+                "2",
+                "--resolve",
+                f"{host}:443:{address}",
+                f"https://{host}/",
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            fixtures.append(
+                dict(Host=host, IP=address, Path="/", Expect=str(ipaddress.IPv4Address(seen)))
+            )
+            return fixtures
         return read(self, script, *args, **kw)
 
     LoginSession.read = lab_targets
@@ -153,6 +183,7 @@ def drive(folder, passwords):
             assert "Server B received " + protocol in transcript, protocol
         for dest, (ip, _) in zip(("ru", "world"), SERVERS.values()):
             assert transcript.count(f"{dest}.vpn.test → {ip} (HTTPS 200)") == 2, dest
+        assert transcript.count("api.ipify.org → ") == 2, "public HTTPS"
         proc.expect_exact("Enter Back")
         proc.sendline("")
         proc.expect_exact("Esc/Q Quit")
@@ -321,46 +352,6 @@ def lab(folder):
                             "two_vps_vpn",
                             chain,
                         )
-                    run("docker", "cp", folder / "cert.pem", NET + "-b:/tmp/lab-ca.crt")
-                    for h, ip in (("ru", RU), ("world", WORLD)):
-                        dest = h + ".vpn.test"
-                        print("Direct HTTPS from the Xray service account to", dest, flush=True)
-                        subprocess.run(
-                            [
-                                "docker",
-                                "exec",
-                                NET + "-b",
-                                "runuser",
-                                "-u",
-                                "tvpn-xray",
-                                "--",
-                                "curl",
-                                "-sS",
-                                "--max-time",
-                                "6",
-                                "--cacert",
-                                "/tmp/lab-ca.crt",
-                                "--resolve",
-                                f"{dest}:443:{ip}",
-                                "https://" + dest + "/",
-                            ]
-                        )
-                    subprocess.run(
-                        [
-                            "docker",
-                            "exec",
-                            NET + "-b",
-                            "runuser",
-                            "-u",
-                            "tvpn-xray",
-                            "--",
-                            "curl",
-                            "-sSIL",
-                            "--max-time",
-                            "8",
-                            "https://www.wikipedia.org/",
-                        ]
-                    )
                     log = folder / "xray-test.log"
                     if log.is_file():
                         lines = log.read_text(errors="replace").splitlines()
