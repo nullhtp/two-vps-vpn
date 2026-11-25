@@ -1,4 +1,4 @@
-"""Observe only IPv6 and port headers on B while a client connects through A."""
+"""Observe packet headers during a client test; never collect a VPN payload."""
 
 import ipaddress
 import socket
@@ -7,27 +7,28 @@ import sys
 import time
 
 source, destination, kind, port = sys.argv[1:]
-source = ipaddress.IPv6Address(source).packed
-destination = ipaddress.IPv6Address(destination).packed
-protocol = {"tcp": socket.IPPROTO_TCP, "udp": socket.IPPROTO_UDP}[kind]
-port = int(port)
-with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x86DD)) as capture:
+target = ipaddress.ip_address(destination)
+source = ipaddress.ip_address(source).packed if source else None
+proto = {"tcp": socket.IPPROTO_TCP, "udp": socket.IPPROTO_UDP}[kind]
+ether_type = 0x86DD if target.version == 6 else 0x0800
+with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(ether_type)) as capture:
     print("READY", flush=True)
-    deadline = time.monotonic() + 65
+    deadline = time.monotonic() + 100
     while time.monotonic() < deadline:
-        capture.settimeout(max(0.01, deadline - time.monotonic()))
+        capture.settimeout(max(0.05, deadline - time.monotonic()))
         try:
-            header = capture.recv(44)
+            header = capture.recv(64)
         except socket.timeout:
             break
-        if (
-            len(header) == 44
-            and header[6] == protocol
-            and header[8:24] == source
-            and header[24:40] == destination
-            and struct.unpack("!H", header[42:44])[0] == port
-        ):
-            print("MATCH", flush=True)
-            break
-    else:
-        sys.exit(1)
+        if target.version == 6:
+            if len(header) < 44 or header[6] != proto:
+                continue
+            start, src, dst = 40, header[8:24], header[24:40]
+        else:
+            if len(header) < 24 or header[9] != proto:
+                continue
+            start, src, dst = (header[0] & 15) * 4, header[12:16], header[16:20]
+        if (source is None or src == source) and dst == target.packed and len(header) >= start + 4:
+            if struct.unpack_from("!H", header, start + 2)[0] == int(port):
+                print("MATCH", flush=True)
+                break

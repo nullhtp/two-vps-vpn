@@ -20,3 +20,5 @@ hosts.json
 *.tgz
 access/
 *.vpn
+*.tvpn
+Scan.html

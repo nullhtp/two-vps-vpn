@@ -11,6 +11,7 @@ import tempfile
 
 from assets import ROOT, ensure, local_binary
 from controller import local_lock, make_private_subdir, prepare_state, state_directory
+from diagnostics import diagnose, owner_folder, report
 from guest_node import label
 from guests import GuestAccess, device_names, names_from_file, numbered_names, print_result
 from login_session import LoginSession
@@ -36,6 +37,10 @@ def arguments():
             "install",
             "plan",
             "status",
+            "diagnose",
+            "route",
+            "versions",
+            "alerts-status",
             "check",
             "rollback",
             *GUEST_COMMANDS,
@@ -184,8 +189,15 @@ def execute(args, ask, root, last, hosts, progress=None):
     a, b = hosts
     guided = args.command == "setup"
     info_b = b.read("discover.py", via=a)
-    if args.command in ("users", "revoke"):
+    if args.command == "route":
+        from route_lookup import lookup
+
         access = GuestAccess(b, info_b, root)
+        return lookup(b, access.layout, args.device or ask("Website or IP address"), root)
+    if args.command in ("users", "revoke", "handshake"):
+        access = GuestAccess(b, info_b, root)
+        if args.command == "handshake":
+            return access.wait_for_handshake(args.device)
         result = access.devices() if args.command == "users" else access.revoke(args.device)
         private(root / "hosts.json", json.dumps(last))
         return result
@@ -222,8 +234,17 @@ def execute(args, ask, root, last, hosts, progress=None):
     else:
         known = False
         layout = "new"
-        if args.command in ("share", "share-batch"):
-            raise RuntimeError("Install the VPN on this server pair before issuing profiles.")
+        if args.command in (
+            "share",
+            "share-batch",
+            "diagnose",
+            "route",
+            "alerts",
+            "update",
+            "versions",
+            "alerts-status",
+        ):
+            raise RuntimeError("Set up the VPN on this server pair first.")
         if args.command in ("status", "check", "rollback"):
             print("No installation found on this pair.")
             if args.command == "check":
@@ -238,6 +259,49 @@ def execute(args, ask, root, last, hosts, progress=None):
         if args.command == "share":
             return access.issue(args.device, p)
         return access.issue_batch(args.devices, p, progress)
+    if args.command in ("alerts", "update", "versions", "alerts-status"):
+        from maintenance import alerts, deployment
+
+        deps = [deployment(h.role, layout, pair, p, info_a, info_b) for h in hosts]
+        if args.command in ("alerts", "alerts-status"):
+            return alerts(hosts, deps, *(args.device or ("status",)))
+        from maintenance import update_pair, updates_plan, update_text
+
+        bins = ensure(root / "cache")
+        current = updates_plan(hosts, deps, bins)
+        if args.command == "versions":
+            return update_text(current, hashes=True)
+        operation, reviewed = args.device
+        if operation == "plan":
+            return current
+        if operation not in ("apply", "restore") or current != reviewed:
+            raise ValueError("The installed software changed. Review the update again.")
+        profiles = owner_folder(root, pair, args.profiles_dir)
+        if not all((profiles / x).is_file() for x in ("A-Xray.txt", "A-AmneziaVPN.conf")):
+            selected = ask("Folder containing A-Xray.txt and A-AmneziaVPN.conf")
+            if not selected:
+                raise ValueError("Owner profiles are required to test the update.")
+            profiles = Path(selected).expanduser().resolve()
+        if active_amnezia() or args.active_interface:
+            raise ValueError(
+                "Disconnect AmneziaVPN on this computer before testing a software change."
+            )
+
+        def verify():
+            verify_servers(hosts, p, layout, wait=True)
+            verify_clients(hosts, p, layout, args, profiles, bins)
+
+        return update_pair(hosts, deps, current, bins, verify, operation)
+    if args.command == "diagnose":
+        profiles = owner_folder(root, pair, args.profiles_dir)
+        if not any((profiles / name).is_file() for name in ("A-Xray.txt", "A-AmneziaVPN.conf")):
+            if args.non_interactive:
+                raise ValueError("Select the owner profiles with --profiles-dir.")
+            profiles = owner_folder(root, pair, ask("Folder containing your owner VPN profiles"))
+        targets = b.read("audit.py", "B", layout, "v4", json.dumps(p))
+        rows = diagnose(hosts, p, profiles, ensure(root / "cache"), targets, args.active_interface)
+        print(report(rows), flush=True)
+        return rows
     if guided:
         complete = all(i["complete"] for i in (info_a, info_b))
         owner_key = (folder / "device.json").is_file()
@@ -404,7 +468,7 @@ def main():
     numbered = any(value is not None for value in (args.prefix, args.count, args.start))
     if numbered and args.command != "share-batch":
         raise ValueError("--prefix, --count and --start are used with share-batch.")
-    if args.device and args.command not in ("share", "share-batch", "revoke"):
+    if args.device and args.command not in ("share", "share-batch", "revoke", "route"):
         raise ValueError("Supply a device name with share/revoke or a names file with share-batch.")
     if args.command == "access":
         if batch or not sys.stdout.isatty():
@@ -430,6 +494,19 @@ def main():
         def perform(
             command, device=None, devices=None, progress=None, connection=None, review=None
         ):
+            if command in ("backup-export", "backup-restore"):
+                from portable import export_backup, restore_backup
+
+                path, password, extra = device
+                if command == "backup-export":
+                    return export_backup(root, path, password, extra)
+                result = restore_backup(root, path, password)
+                saved.update(selected_hosts())
+                return result
+            if command == "qr":
+                from guest_qr import create
+
+                return create(root, device)
             action = argparse.Namespace(**vars(args))
             action.command, action.device, action.devices = command, device, devices
             if command == "setup":
@@ -459,6 +536,10 @@ def main():
         else:
             raise ValueError("Supply a UTF-8 names file, '-' for stdin, or --prefix and --count.")
     result = run_command(args, root, batch, ask, batch_progress)
+    if args.command in ("route", "versions", "alerts-status"):
+        print(result)
+    if args.command == "diagnose" and not all(row["ok"] for row in result):
+        raise SystemExit(1)
     if args.command in GUEST_COMMANDS:
         print_result(args.command, result, args.device)
         if args.command == "share-batch" and any(row.error for row in result.rows):
@@ -483,6 +564,10 @@ def run_command(args, root, batch, ask, progress):
             "Install curl on this computer and reopen setup. It downloads the VPN software and checks HTTPS."
         )
     prepare_state(root)
+    from portable import finish_restore
+
+    with local_lock(root / ".lock"):
+        finish_restore(root)
     last = saved_hosts(root)
     names = {
         k: getattr(args, k) or last.get(k) or ask("SSH for " + k.upper() + " (alias or user@host)")
@@ -502,7 +587,7 @@ def run_command(args, root, batch, ask, progress):
     use_session = (
         args.command == "setup"
         or os.name == "nt"
-        and args.command in ("install", "check")
+        and args.command in ("install", "check", "diagnose", "update")
         or last.get("interactive_login")
         and all(names[k] == last.get(k) for k in ("a", "b", "a_port", "b_port"))
     )

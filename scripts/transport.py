@@ -17,7 +17,7 @@ import time
 
 from ssh_channel import DEPLOY
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
 
 
 def network_failure(message):
@@ -132,9 +132,14 @@ class Host:
             self.execute(cmd, (ROOT / "scripts" / script).read_bytes(), retry_read=retry, via=via)
         )
 
+    def ingress_args(self, plan, protocol):
+        if self.role == "A":
+            return ("", plan["a4"], protocol, str(plan["a" + protocol]))
+        return (plan["a6"], plan["b6"], protocol, str(plan["b" + protocol]))
+
     @contextmanager
-    def observe_ingress(self, plan, protocol):
-        args = (plan["a6"], plan["b6"], protocol, str(plan["b" + protocol]))
+    def observe_ingress(self, plan, protocol, observation=None):
+        args = self.ingress_args(plan, protocol)
         cmd = "exec python3 - " + " ".join(shlex.quote(arg) for arg in args)
         with (ROOT / "scripts/ingress.py").open("rb") as source:
             proc = subprocess.Popen(
@@ -146,16 +151,24 @@ class Host:
                 or proc.stdout.readline().strip() != b"READY"
             ):
                 raise RuntimeError("Server B could not start the IPv6 connection check.")
-            yield
-            if (
-                not select.select([proc.stdout], [], [], 6)[0]
-                or proc.stdout.readline().strip() != b"MATCH"
-            ):
-                raise RuntimeError("B did not receive " + protocol.upper() + " from A over IPv6")
-            print(
-                f"B received {protocol.upper()} from {plan['a6']} to [{plan['b6']}]:{plan['b' + protocol]}",
-                flush=True,
-            )
+            try:
+                yield
+            finally:
+                matched = bool(
+                    select.select([proc.stdout], [], [], 6)[0]
+                    and proc.stdout.readline().strip() == b"MATCH"
+                )
+                if observation is not None:
+                    observation[self.role] = matched
+                elif not matched:
+                    raise RuntimeError(
+                        f"Server {self.role} did not receive {protocol.upper()} on the VPN port."
+                    )
+                else:
+                    print(
+                        f"Server {self.role} received {protocol.upper()} from {args[0]} on {args[1]}.",
+                        flush=True,
+                    )
         finally:
             proc.terminate()
             try:

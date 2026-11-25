@@ -149,6 +149,25 @@ class GuestAccess:
         private(file, guest_profile(f"{plan['a4']}:{plan['audp']}", local["private"], guest))
         return ProfileResult(guest["name"], file, reopened=bool(active))
 
+    def wait_for_handshake(self, name, timeout=90):
+        import time
+
+        path = self.keyfile(name)
+        if not path.is_file():
+            raise ValueError("Open this profile on the computer that issued it.")
+        local = json.loads(path.read_text(encoding="utf-8"))
+        deadline = time.monotonic() + timeout
+        while True:
+            stamp = self.request("handshake", name, public=local["public"])["timestamp"]
+            if stamp:
+                if not local.get("first_observed"):
+                    local["first_observed"] = stamp
+                    private(path, json.dumps(local))
+                return local["first_observed"]
+            if time.monotonic() >= deadline:
+                return 0
+            time.sleep(2)
+
     def revoke(self, name):
         keys = self.keyfile(name)
         active = self.request("get", name)["public"]
@@ -156,7 +175,8 @@ class GuestAccess:
         if keys.is_file():
             local = json.loads(keys.read_text(encoding="utf-8"))
             file = self.profile(local["name"])
-            file.unlink(missing_ok=True)
+            for item in (file, file.parent / "Scan.html", file.parent / "Access.vpn"):
+                item.unlink(missing_ok=True)
             if file.parent.is_dir() and not any(file.parent.iterdir()):
                 file.parent.rmdir()
             keys.unlink()

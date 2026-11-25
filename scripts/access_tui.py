@@ -3,25 +3,49 @@
 import subprocess
 
 from controller import open_folder
+from diagnostics import report
+from pathlib import Path
 from guest_node import label
 from guests import MAX_DEVICES, BatchResult, device_names, names_from_file, numbered_names
 from setup_wizard import setup
 from terminal_ui import ListCursor, Screen, terminal_display
 
 
-def show_profile(screen, result):
+def show_profile(screen, result, perform):
     status = "Reopened" if result.reopened else "Created"
     description = (
         f"{status} profile for {result.name}\n{result.path}\n"
         "In AmneziaVPN, use + → Import from file and select VPN.conf."
     )
-    while (
-        screen.choose(
-            "Profile ready", ["Open folder [O]", "Back"], description, initial=1, shortcuts={"o": 0}
+    while True:
+        choice = screen.choose(
+            "Profile ready",
+            ["Open folder [O]", "Back", "Show phone QR code", "Check first connection"],
+            description,
+            initial=1,
+            shortcuts={"o": 0},
         )
-        == 0
-    ):
-        open_folder(result.path.parent)
+        if choice is None or choice == 1:
+            return
+        if choice == 0:
+            open_folder(result.path.parent)
+        elif choice == 2:
+            open_folder(perform("qr", device=result))
+            description = (
+                "Scan the code in AmneziaVPN, tap Connect, then choose Check first connection."
+            )
+        else:
+            from datetime import datetime
+
+            screen.heading("Waiting for this device")
+            screen.note("Tap Connect in AmneziaVPN. Checking B for up to 90 seconds…")
+            stamp = perform("handshake", device=result.name)
+            description = (
+                "B confirmed this device. First observed handshake: "
+                + str(datetime.fromtimestamp(stamp).astimezone())
+                if stamp
+                else "No handshake from this key yet. Check the imported profile and try again."
+            )
 
 
 def create_one(screen, perform):
@@ -37,7 +61,7 @@ def create_one(screen, perform):
         except ValueError as exc:
             screen.note(str(exc), "33")
     screen.note("Connecting to the servers…")
-    show_profile(screen, perform("share", device=name))
+    show_profile(screen, perform("share", device=name), perform)
 
 
 def browse_devices(screen, perform, revoke):
@@ -67,7 +91,7 @@ def browse_devices(screen, perform, revoke):
         if not revoke:
             screen.heading(name)
             screen.note("Opening this device’s profile…")
-            show_profile(screen, perform("share", device=name))
+            show_profile(screen, perform("share", device=name), perform)
             continue
         choice = screen.choose(
             "Revoke access?",
@@ -293,6 +317,9 @@ def run(perform, saved=None):
                     "Revoke access",
                     "Create profiles in bulk",
                     "Set up my VPN on two servers",
+                    "Why can’t I connect?",
+                    "Which exit does a website use?",
+                    "Backup and maintenance",
                 ],
                 context,
                 back="Quit",
@@ -305,13 +332,39 @@ def run(perform, saved=None):
                     "Disconnect a device",
                     "Issue a profile per device",
                     "Install or check your VPN",
+                    "Test both profiles from this computer",
+                    "Look up a domain, URL or IP",
+                    "Move to a new computer and manage servers",
                 ],
             )
             if action is None:
                 return
             focus = action
             try:
-                if action == 4:
+                if action == 7:
+                    from maintenance_ui import maintenance
+
+                    maintenance(screen, perform)
+                elif action == 6:
+                    screen.heading("Look up a website")
+                    destination = input("  Website or IP (blank to go back) > ").strip()
+                    if destination:
+                        screen.choose(
+                            "Website route", ["Back"], perform("route", device=destination)
+                        )
+                elif action == 5:
+                    screen.heading("Check my connection")
+                    rows = perform("diagnose")
+                    working = [row for row in rows if row["ok"]]
+                    choice = screen.choose(
+                        "Connection results",
+                        ["Open " + row["name"] + " profile folder" for row in working] + ["Back"],
+                        report(rows),
+                        initial=len(working),
+                    )
+                    if choice is not None and choice < len(working):
+                        open_folder(Path(working[choice]["file"]).parent)
+                elif action == 4:
                     if setup(screen, perform, setup_defaults):
                         focus = 0
                 elif action == 3:

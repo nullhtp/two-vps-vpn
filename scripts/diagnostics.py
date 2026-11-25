@@ -1,0 +1,107 @@
+"""End-to-end connection checks from the computer running VPN Access."""
+
+import subprocess
+from pathlib import Path
+
+from profiles import active_amnezia, active_mac, amnezia, mac_uplink, xray
+
+ERRORS = (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError)
+PROTOCOLS = (("Xray", "tcp", "A-Xray.txt"), ("AmneziaWG", "udp", "A-AmneziaVPN.conf"))
+
+
+def owner_folder(root, pair, override=None):
+    if override:
+        return Path(override).expanduser().resolve()
+    regular = root / pair / "profiles"
+    portable = root / "owner-profiles"
+    if regular.is_dir() or not portable.is_dir():
+        return regular
+    return portable
+
+
+def explain(seen, success):
+    if seen.get("A") is False:
+        return "No packet reached A. Check the profile endpoint, your network and A's inbound firewall."
+    if seen.get("B") is False:
+        return "B saw no forwarded packet. Check the relay on A and the IPv6 firewalls between A and B."
+    if not success:
+        return (
+            "Check the device credentials, DNS and B's exit routing. Try the other tested profile."
+        )
+    return "The profile authenticated and both HTTPS exit addresses matched."
+
+
+def diagnose(hosts, p, folder, bins, targets, active=None):
+    results = []
+    active = active or active_amnezia()
+    uplink = mac_uplink()
+    for name, protocol, filename in PROTOCOLS:
+        seen, success, detail = {}, False, ""
+        file = folder / filename
+        if not file.is_file():
+            results.append(
+                {
+                    "name": name,
+                    "file": str(file),
+                    "ok": False,
+                    "seen": seen,
+                    "detail": "Owner profile missing. Select its folder or restore a backup.",
+                }
+            )
+            continue
+        print(f"Testing {name} via A…", flush=True)
+        try:
+            with (
+                hosts[0].observe_ingress(p, protocol, seen),
+                hosts[1].observe_ingress(p, protocol, seen),
+            ):
+                if protocol == "tcp":
+                    xray(folder, "A", bins, targets, uplink)
+                elif active:
+                    active_mac(active, targets)
+                else:
+                    amnezia(folder, "A", bins, targets, False, uplink)
+                success = True
+        except ERRORS as exc:
+            detail = (
+                "The client test failed."
+                if isinstance(exc, (KeyError, subprocess.CalledProcessError))
+                else str(exc)
+            )
+        ok = success and all(seen.get(k) for k in ("A", "B"))
+        if set(seen) != {"A", "B"}:
+            reason = (
+                "The packet check was incomplete. Verify administrative SSH access to both servers."
+            )
+        else:
+            reason = explain(seen, success)
+        if active and protocol == "udp":
+            reason += " Tested through the active AmneziaVPN interface."
+        results.append(
+            {
+                "name": name,
+                "file": str(file),
+                "ok": ok,
+                "https": success,
+                "seen": seen,
+                "detail": reason + (" " + detail if detail else ""),
+            }
+        )
+    return results
+
+
+def report(rows):
+    def mark(value):
+        return {True: "yes", False: "no", None: "untested"}[value]
+
+    lines = []
+    for row in rows:
+        seen = row["seen"]
+        lines.extend(
+            [
+                row["name"] + (" · Working" if row["ok"] else " · Needs attention"),
+                f"  Traffic at A: {mark(seen.get('A'))}  |  IPv6 at B: {mark(seen.get('B'))}  |  HTTPS and exits: {mark(row.get('https'))}",
+                "  " + row["detail"],
+            ]
+        )
+    return "\n".join(lines)

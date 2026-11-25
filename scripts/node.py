@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Narrow remote entry points invoked by the controller over the user's SSH connection."""
+
 import datetime
 import fcntl
 from functools import lru_cache
@@ -156,7 +157,7 @@ def prepare(d):
         ):
             atomic(before / name, read(*args) + "\n")
     # Replays reuse generated identities. Never copy local keys from this bundle.
-    for name in (["awg", "amneziawg-go", "xray"] if d["role"] == "B" else ["awg", "amneziawg-go"]):
+    for name in ["awg", "amneziawg-go", "xray"] if d["role"] == "B" else ["awg", "amneziawg-go"]:
         path = BASE / "bin" / name
         source = HERE / name
         if not path.is_file():
@@ -284,7 +285,9 @@ def setup(d, peer):
         old = BASE / "units" / name
         dest = SYSTEM / name
         if dest.exists() and (not old.is_file() or dest.read_bytes() != old.read_bytes()):
-            raise RuntimeError("This service belongs to another installation or was edited: " + name)
+            raise RuntimeError(
+                "This service belongs to another installation or was edited: " + name
+            )
         atomic(old, content, 0o600)
     run("systemd-analyze", "verify", *[BASE / "units" / n for n in files])
     for name in files:
@@ -343,6 +346,22 @@ def main():
         or d["plan"][d["role"].lower() + "_machine"] != Path("/etc/machine-id").read_text().strip()
     ):
         raise RuntimeError("The server identity changed or the login has no administrator rights.")
+    if action.startswith(("alerts-", "update-")):
+        if d["layout"] == "new":
+            owned = (
+                json.loads((BASE / "deployment.json").read_text())
+                if (BASE / "deployment.json").is_file()
+                else None
+            )
+            if not owned or owned["pair"] != d["pair"] or owned["role"] != d["role"]:
+                raise ValueError("This installation belongs to another pair.")
+        elif d["layout"] != "legacy" or not Path("/opt/personal-vpn-georoute/network.sh").is_file():
+            raise ValueError("Original VPN installation not found.")
+        if action.startswith("alerts-"):
+            from alerts_node import manage
+        else:
+            from update_node import manage
+        return manage(action.split("-", 1)[1], d, request["peer"] or {})
     if action == "prepare":
         return prepare(d)
     owner(d)

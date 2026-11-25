@@ -304,6 +304,14 @@ class Guests:
         active = item is not None and "ip" in item
         if action == "get":
             return {"public": item["public"] if active else None}
+        if action == "handshake":
+            if not active or item["public"] != req["public"]:
+                raise ValueError("This profile was revoked or replaced.")
+            peers = dict(
+                line.split()
+                for line in capture(self.awg, "show", self.iface, "latest-handshakes").splitlines()
+            )
+            return {"timestamp": int(peers.get(item["public"], 0))}
         if action == "keygen":
             private = key(capture(self.awg, "genkey"))
             return {

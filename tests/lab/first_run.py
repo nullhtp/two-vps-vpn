@@ -100,6 +100,11 @@ def client():
         return read(self, script, *args, **kw)
 
     LoginSession.read = lab_targets
+    if sys.argv[1] == "maintenance":
+        from operator_checks import check
+
+        check(Path(sys.argv[2]))
+        return
     sys.argv = ["vpn", "access", "--state-dir", sys.argv[2], "--ssh-config", sys.argv[3]]
     cli.entry()
 
@@ -327,6 +332,17 @@ def lab(folder):
                 assert server.stdout.readline().strip() == b"ready"
                 try:
                     drive(folder, passwords)
+                    run(
+                        sys.executable,
+                        __file__,
+                        "maintenance",
+                        folder,
+                        env={
+                            **os.environ,
+                            "CURL_CA_BUNDLE": str(folder / "ca.pem"),
+                            "SSL_CERT_FILE": str(folder / "ca.pem"),
+                        },
+                    )
                 except Exception:
                     # Only diagnostic lines from the disposable instances. Never dump an Xray configuration.
                     for role, unit in (("a", "two-vps-relay"), ("b", "two-vps-xray")):
@@ -369,7 +385,7 @@ def lab(folder):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] and sys.argv[1] == "client":
+    if sys.argv[1:] and sys.argv[1] in ("client", "maintenance"):
         client()
     elif sys.argv[1:] and sys.argv[1] == "web":
         web(Path(sys.argv[2]))

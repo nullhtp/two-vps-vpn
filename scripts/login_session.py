@@ -177,27 +177,26 @@ class LoginSession(Host):
         return self.request("deploy", payload=bundle)
 
     @contextmanager
-    def observe_ingress(self, plan, protocol):
-        args = (plan["a6"], plan["b6"], protocol, str(plan["b" + protocol]))
-
-        def confirm():
-            if self.request("match") != b"MATCH":
-                raise RuntimeError(f"Server B did not receive {protocol.upper()} from A over IPv6.")
-            print(f"Server B received {protocol.upper()} from {plan['a6']} over IPv6.", flush=True)
-
+    def observe_ingress(self, plan, protocol, observation=None):
+        args = self.ingress_args(plan, protocol)
         try:
             if self.request("watch", args, (ROOT / "scripts/ingress.py").read_bytes()) != b"READY":
-                raise RuntimeError("Server B could not start checking the connection from A.")
+                raise RuntimeError(f"Server {self.role} could not start the packet check.")
             try:
                 yield
-            except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
-                try:
-                    confirm()
-                except (OSError, RuntimeError) as link_error:
-                    raise RuntimeError(f"{exc}\n{link_error}") from exc
-                raise
-            else:
-                confirm()
+            finally:
+                matched = self.request("match") == b"MATCH"
+                if observation is not None:
+                    observation[self.role] = matched
+                elif not matched:
+                    raise RuntimeError(
+                        f"Server {self.role} did not receive {protocol.upper()} on the VPN port."
+                    )
+                else:
+                    print(
+                        f"Server {self.role} received {protocol.upper()} from {args[0]} over IPv6.",
+                        flush=True,
+                    )
         finally:
             if self.proc and self.proc.poll() is None:
                 self.request("stop")
