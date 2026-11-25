@@ -13,7 +13,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 NET = "vpn-setup-lab"
-SERVERS = {"a": ("192.0.2.21", "operator"), "b": ("192.0.2.22", "root")}
+SERVERS = {"a": ("192.0.2.21", "vpnsetupuser"), "b": ("192.0.2.22", "root")}
 RU, WORLD = "192.0.2.3", "192.0.2.4"
 
 
@@ -108,8 +108,8 @@ def drive(folder, passwords):
             step = proc.expect(
                 [
                     r"root@192\.0\.2\.22's password:",
-                    r"operator@192\.0\.2\.21's password:",
-                    r"Administrator password for operator@192\.0\.2\.21[^:]*:",
+                    r"vpnsetupuser@192\.0\.2\.21's password:",
+                    r"Administrator password for vpnsetupuser@192\.0\.2\.21[^:]*:",
                     "Review your servers",
                     "Error:",
                     pexpect.EOF,
@@ -159,7 +159,7 @@ def drive(folder, passwords):
 
 
 def lab(folder):
-    run("docker", "build", "-q", "-t", NET, ROOT / "tests/lab")
+    run("docker", "build", "--progress=plain", "-t", NET, ROOT / "tests/lab")
     run(
         "docker",
         "network",
@@ -207,7 +207,16 @@ def lab(folder):
                     break
                 time.sleep(0.5)
             else:
+                subprocess.run(["docker", "logs", "--tail", "30", node])
                 raise RuntimeError("systemd did not start in " + node)
+            run(
+                "docker",
+                "exec",
+                node,
+                "sh",
+                "-ec",
+                "mkdir -p /dev/net; test -c /dev/net/tun || mknod -m 0600 /dev/net/tun c 10 200",
+            )
             run("docker", "exec", node, "ssh-keygen", "-A")
             passwords[r] = secrets.token_urlsafe(24)
             run(
