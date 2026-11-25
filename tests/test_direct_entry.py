@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from controller import prepare_state
 from entry_mode import pointer, profile_for, selected
 from entry_tui import cleanup_guest, perform
 from portable import backup_data, gather
@@ -37,11 +38,12 @@ class DirectEntryTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name) / "state"
+        prepare_state(self.root)
         self.folder = self.root / "owner"
         p = pointer(self.root, HOSTS)
         p.parent.mkdir()
-        self.folder.mkdir(mode=0o700)
+        prepare_state(self.folder)
         private(p, json.dumps(dict(P, folder=str(self.folder))))
 
     def test_selected_group_and_local_owner_do_not_need_B(self):
