@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -152,7 +153,7 @@ class Host:
             ):
                 raise RuntimeError("B did not receive " + protocol.upper() + " from A over IPv6")
             print(
-                f'B received {protocol.upper()} from {plan["a6"]} to [{plan["b6"]}]:{plan["b" + protocol]}',
+                f"B received {protocol.upper()} from {plan['a6']} to [{plan['b6']}]:{plan['b' + protocol]}",
                 flush=True,
             )
         finally:
@@ -191,7 +192,7 @@ class Host:
         return self.execute(DEPLOY, bundle)
 
     def close(self):
-        if not self.multiplex:
+        if not self.multiplex or not shutil.which(self.ssh[0]):
             return
         subprocess.run(
             [*self.ssh, "-O", "exit", self.name],

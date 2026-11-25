@@ -65,7 +65,7 @@ def export(folder, p, client, server):
         peer = {
             "PublicKey": server["public"],
             "PresharedKey": server["psk"],
-            "Endpoint": f'{p[key + "4"]}:{p[key + "udp"]}',
+            "Endpoint": f"{p[key + '4']}:{p[key + 'udp']}",
             "AllowedIPs": "0.0.0.0/0, ::/0",
             "PersistentKeepalive": "25",
         }
@@ -92,7 +92,7 @@ def export(folder, p, client, server):
         )
         private(
             folder / (role + "-Xray.txt"),
-            f'vless://{server["uuid"]}@{p[key + "4"]}:{p[key + "tcp"]}?{query}#{role}-Xray\n',
+            f"vless://{server['uuid']}@{p[key + '4']}:{p[key + 'tcp']}?{query}#{role}-Xray\n",
         )
 
 
@@ -179,7 +179,7 @@ def xray(folder, role, bins, targets, uplink=None):
             for target in targets:
                 addr = target["IP"]
                 literal = f"[{addr}]" if ":" in addr else addr
-                raw = subprocess.check_output(
+                result = subprocess.run(
                     [
                         "curl",
                         "--disable",
@@ -199,15 +199,20 @@ def xray(folder, role, bins, targets, uplink=None):
                         "--socks5",
                         f"127.0.0.1:{port}",
                         "--resolve",
-                        f'{target["Host"]}:443:{literal}',
+                        f"{target['Host']}:443:{literal}",
                         "--max-filesize",
                         "2097152",
                         "--write-out",
                         "\n%{http_code}",
-                        f'https://{target["Host"]}{target["Path"]}',
-                    ]
+                        f"https://{target['Host']}{target['Path']}",
+                    ],
+                    stdout=subprocess.PIPE,
                 )
-                body, code = raw.rsplit(b"\n", 1)
+                if result.returncode:
+                    raise RuntimeError(
+                        f"Could not load {target['Host']} through Xray (curl error {result.returncode})."
+                    )
+                body, code = result.stdout.rsplit(b"\n", 1)
                 if code != b"200" or not has_address(body, target["Expect"]):
                     raise RuntimeError("The exit address did not match for " + target["Host"])
                 print(target["Host"], "→", target["Expect"], "(HTTPS 200)", flush=True)

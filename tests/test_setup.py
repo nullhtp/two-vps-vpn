@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import cli
 from login_session import LoginSession
+from plan import choose
 from setup_wizard import endpoint, server_fields
 from test_install import host
 
@@ -168,12 +169,20 @@ class SetupTest(unittest.TestCase):
             redirect_stdout(io.StringIO()),
         ):
             fields = server_fields(Mock(), "b", {}, other="192.0.2.1")
-        self.assertEqual(fields, {"b": "root@192.0.2.2", "b_v4": "192.0.2.2", "b_port": 2222})
+        self.assertEqual(fields, {"b": "root@192.0.2.2", "b_port": 2222})
         self.info["B"]["addresses"]["eth0"].pop()
         out, counts = self.run_setup(reaches_review=False)
         self.assertIn("enable IPv6 on server B", out)
         self.assertEqual(counts, [0, 0, 0, 0])
         self.assertEqual(self.actions, [])
+
+    def test_setup_can_select_a_fixed_address_without_command_line_flags(self):
+        server = self.info["B"]
+        server["addresses"]["eth0"].append({"local": "2001:db8::3", "scope": "global"})
+        server["selected"]["6"] = {}
+        ask = Mock(side_effect=["9", "2"])
+        self.assertEqual(choose(server, 6, None, "B", ask), ("2001:db8::3", "eth0"))
+        self.assertIn("2001:db8::2", ask.call_args[0][0])
 
     def test_incomplete_ssh_reply_closes_session_without_replaying_install(self):
         session = LoginSession("B", "root@192.0.2.2", 22, None, self.state.parent, True)

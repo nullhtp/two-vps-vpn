@@ -34,7 +34,7 @@ def addresses(host, family):
     return rows
 
 
-def choose(host, family, explicit, role):
+def choose(host, family, explicit, role, ask=None):
     rows = addresses(host, family)
     if explicit:
         wanted = str(ip.ip_interface(explicit).ip)
@@ -55,6 +55,20 @@ def choose(host, family, explicit, role):
         raise ValueError(
             f"Server {role} needs a public IPv{family}. Ask the provider to assign and enable IPv{family} on server {role}, then reopen setup."
         )
+    if ask:
+        choices = {str(i): row for i, row in enumerate(rows, 1)}
+        options = "\n".join(f"  {i}. {row[0]}" for i, row in choices.items())
+        while True:
+            value = (
+                ask(
+                    f"Server {role} has several IPv{family} addresses. Choose the one in your provider's panel.\n"
+                    + options
+                    + "\nEnter a number, or press Enter to use the first address"
+                )
+                or "1"
+            )
+            if value in choices:
+                return choices[value]
     raise ValueError(
         f"{role}: multiple IPv{family} addresses found. Specify --{role.lower()}-v{family}"
     )
@@ -75,7 +89,7 @@ def pair_id(a, b):
     return hashlib.sha256((a["machine"] + "|" + b["machine"]).encode()).hexdigest()[:18]
 
 
-def legacy(a, b):
+def legacy(a, b, b4=None, ask=None):
     if not (a["legacy_present"] or b["legacy_present"]):
         return None
     if (
@@ -90,12 +104,13 @@ def legacy(a, b):
     p = dict(a["legacy"])
     if p["b6"] not in dict(addresses(b, 6)) or p["a4"] not in dict(addresses(a, 4)):
         raise ValueError("The running relay addresses do not match the selected server pair.")
-    p["b4"] = choose(b, 4, None, "B")[0]
+    p["b4"] = choose(b, 4, b4, "B", ask)[0]
     return p
 
 
 def fresh(a, b, args, ask):
     p = {}
+    guided_ask = ask if getattr(args, "command", None) == "setup" else None
     for role, h in (("A", a), ("B", b)):
         if not h["systemd"] or not h["tun"] or h["arch"] != "x86_64":
             raise ValueError(
@@ -129,7 +144,7 @@ def fresh(a, b, args, ask):
                     )
         nr = role.lower()
         p[nr + "_machine"] = h["machine"]
-        p[nr + "4"], p[nr + "if4"] = choose(h, 4, getattr(args, nr + "_v4"), role)
+        p[nr + "4"], p[nr + "if4"] = choose(h, 4, getattr(args, nr + "_v4"), role, guided_ask)
     p["b6"], p["bif6"] = choose(b, 6, args.b_v6, "B")
     v6 = args.a_v6
     if not addresses(a, 6) and not v6:
@@ -154,7 +169,7 @@ def fresh(a, b, args, ask):
             raise ValueError("Server A needs a public IPv6 address from its provider.")
         p.update(a6=str(addr.ip), aif6=p["aif4"], a_prefix=addr.network.prefixlen, add_v6=True)
     else:
-        p["a6"], p["aif6"] = choose(a, 6, v6, "A")
+        p["a6"], p["aif6"] = choose(a, 6, v6, "A", guided_ask)
     selected = a["selected"]["6"]
     default = next(
         (r for r in a["routes"]["6"] if r.get("dst") == "default" and r.get("dev") == p["aif6"]), {}

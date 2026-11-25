@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,10 +86,10 @@ def arguments():
 
 def describe(p):
     print(
-        f'Entry A    {p["a4"]}  TCP {p["atcp"]}, UDP {p["audp"]}\n'
-        f'Backup B   {p["b4"]}  TCP {p["btcp"]}, UDP {p["budp"]}\n'
-        f'A to B     {p["a6"]} → {p["b6"]}\n'
-        f'Russia     {p["a4"]}    Other destinations   {p["b4"]}',
+        f"Entry A    {p['a4']}  TCP {p['atcp']}, UDP {p['audp']}\n"
+        f"Backup B   {p['b4']}  TCP {p['btcp']}, UDP {p['budp']}\n"
+        f"A to B     {p['a6']} → {p['b6']}\n"
+        f"Russia     {p['a4']}    Other destinations   {p['b4']}",
         flush=True,
     )
     if p.get("site"):
@@ -188,12 +189,16 @@ def execute(args, ask, root, last, hosts, progress=None):
         result = access.devices() if args.command == "users" else access.revoke(args.device)
         private(root / "hosts.json", json.dumps(last))
         return result
-    b6 = (info_b["owned"] or {}).get("plan", {}).get("b6") or choose(info_b, 6, args.b_v6, "B")[0]
+    b6 = (info_b["owned"] or {}).get("plan", {}).get("b6") or choose(
+        info_b, 6, args.b_v6, "B", ask if guided else None
+    )[0]
+    if guided:
+        args.b_v6 = b6
     info_a = a.read("discover.py", b6, via=b)
     pair = pair_id(info_a, info_b)
     folder = root / pair
     flags = [info_a["owned"], info_b["owned"]]
-    previous = legacy(info_a, info_b)
+    previous = legacy(info_a, info_b, args.b_v4, ask if guided else None)
     if previous and any(flags):
         raise RuntimeError("Two different installations were found on this pair.")
     if previous:
@@ -461,6 +466,10 @@ def saved_hosts(root):
 
 
 def run_command(args, root, batch, ask, progress):
+    if args.command == "setup" and not shutil.which("curl"):
+        raise ValueError(
+            "Install curl on this computer and reopen setup. It downloads the VPN software and checks HTTPS."
+        )
     prepare_state(root)
     last = saved_hosts(root)
     names = {

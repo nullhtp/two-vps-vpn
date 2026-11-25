@@ -276,7 +276,12 @@ def run(perform, saved=None):
                     print("Connecting over SSH…", flush=True)
                     show_files(screen, "share", perform("share", device=name))
             except KeyboardInterrupt:
-                print("\nInterrupted. You can rerun a batch to reopen completed profiles.")
+                if action == 4:
+                    print("\nSetup interrupted. Choose Set up my VPN on two servers to continue.")
+                elif action == 3:
+                    print("\nInterrupted. You can rerun a batch to reopen completed profiles.")
+                else:
+                    print("\nCancelled.")
                 input("Press Enter to return. ")
             except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
                 print(f"\nError: {exc}")

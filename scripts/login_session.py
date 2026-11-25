@@ -179,13 +179,25 @@ class LoginSession(Host):
     @contextmanager
     def observe_ingress(self, plan, protocol):
         args = (plan["a6"], plan["b6"], protocol, str(plan["b" + protocol]))
-        try:
-            if self.request("watch", args, (ROOT / "scripts/ingress.py").read_bytes()) != b"READY":
-                raise RuntimeError("Server B could not start checking the connection from A.")
-            yield
+
+        def confirm():
             if self.request("match") != b"MATCH":
                 raise RuntimeError(f"Server B did not receive {protocol.upper()} from A over IPv6.")
             print(f"Server B received {protocol.upper()} from {plan['a6']} over IPv6.", flush=True)
+
+        try:
+            if self.request("watch", args, (ROOT / "scripts/ingress.py").read_bytes()) != b"READY":
+                raise RuntimeError("Server B could not start checking the connection from A.")
+            try:
+                yield
+            except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+                try:
+                    confirm()
+                except (OSError, RuntimeError) as link_error:
+                    raise RuntimeError(f"{exc}\n{link_error}") from exc
+                raise
+            else:
+                confirm()
         finally:
             if self.proc and self.proc.poll() is None:
                 self.request("stop")

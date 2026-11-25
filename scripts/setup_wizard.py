@@ -65,7 +65,10 @@ def server_fields(screen, role, saved, other=None):
     while True:
         account = input(f"Login [{user or 'root'}] > ").strip() or user or "root"
         if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", account):
-            return {role: f"{account}@{ip}", role + "_port": port, role + "_v4": ip}
+            fields = {role: f"{account}@{ip}", role + "_port": port}
+            if role == "a":
+                fields["a_v4"] = ip
+            return fields
         print("Enter the login name from the provider, for example root or ubuntu.")
 
 
@@ -77,6 +80,9 @@ def firewall_help(p):
     )
     if p.get("site"):
         print(f"  Both servers: IPv6 UDP {p['site']} between {p['a6']} and {p['b6']}.")
+    print(
+        f"  For direct backup access: incoming IPv4 TCP {p['btcp']} and UDP {p['budp']} on {p['b4']}."
+    )
 
 
 def setup(screen, perform, saved):
