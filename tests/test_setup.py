@@ -27,6 +27,7 @@ class SetupTest(unittest.TestCase):
         self.state = Path(temp.name) / "state"
         self.info = {r: dict(host(r.lower()), owned=None, complete=False) for r in "AB"}
         self.actions = []
+        self.fail_configuration_once = False
         self.server_keys = dict(
             psk="example",
             header="example",
@@ -50,6 +51,12 @@ class SetupTest(unittest.TestCase):
             self.actions.append((role, action))
             if action == "prepare":
                 self.info[role]["owned"] = deployment
+                self.info[role]["phase"] = "prepared"
+            if action == "setup":
+                if role == "A" and self.fail_configuration_once:
+                    self.fail_configuration_once = False
+                    raise RuntimeError("Interrupted configuration on A")
+                self.info[role]["phase"] = "configured"
             if action == "commit":
                 self.info[role]["complete"] = True
             return {
@@ -68,12 +75,13 @@ class SetupTest(unittest.TestCase):
         if fail_test or not reaches_review:
             answers.append("")
         keys = ["5"]
-        if (self.state / "setup-draft.json").exists():
+        resume = (self.state / "setup-draft.json").exists()
+        if resume:
             keys.append("1")
             answers = []
-        if reaches_review:
+        if reaches_review and not resume:
             keys.append(review)
-        if retry:
+        if retry or self.fail_configuration_once:
             keys.append("1")
         if reaches_review and accept and (not fail_test or retry):
             keys.append("\r")
@@ -138,7 +146,7 @@ class SetupTest(unittest.TestCase):
         )
         self.actions.clear()
         out, counts = self.run_setup()
-        self.assertEqual(self.actions, [("B", "export")])
+        self.assertEqual(self.actions, [])
         self.assertEqual(counts, [1, 0, 1, 1])
         self.assertIn("Both VPN connections passed", out)
         self.assertEqual(
@@ -154,6 +162,17 @@ class SetupTest(unittest.TestCase):
                 [a for r, a in self.actions if r == role], ["prepare", "setup", "start", "commit"]
             )
         self.assertFalse((self.state / "setup-draft.json").exists())
+
+    def test_partial_service_retry_reuses_finished_server_and_keys(self):
+        self.fail_configuration_once = True
+        out, counts = self.run_setup()
+        self.assertEqual(counts, [2, 1, 1, 1])
+        self.assertIn("Both VPN connections passed", out)
+        self.assertEqual(self.actions.count(("B", "setup")), 1)
+        self.assertEqual(self.actions.count(("A", "setup")), 2)
+        for role in "AB":
+            self.assertEqual(self.actions.count((role, "prepare")), 1)
+            self.assertEqual(self.actions.count((role, "commit")), 1)
 
     def test_cancel_at_review_has_no_install_side_effect(self):
         out, counts = self.run_setup(accept=False)

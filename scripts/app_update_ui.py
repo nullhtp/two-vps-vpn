@@ -76,6 +76,8 @@ def app_updates(screen, root):
                 "Close VPN Access and reopen your usual launcher to run " + selected + ".",
             )
             continue
+        screen.heading("Checking for a stable release", "This computer")
+        screen.note("Checking GitHub for " + manager.label + "…")
         try:
             token = token or credential()
             while True:

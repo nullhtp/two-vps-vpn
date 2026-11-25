@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock, MagicMock, patch
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -107,6 +107,27 @@ class InstallerTest(unittest.TestCase):
             (p["a6"], p["a_prefix"], p["gateway"]), ("2001:db8:42::7", 48, "2001:db8:42::1")
         )
 
+    def test_provider_retry_only_requests_the_missing_value(self):
+        from issues import ProviderSettingsError
+
+        self.args.command = "setup"
+        self.a["addresses"]["eth0"].pop()
+        self.a["selected"]["6"] = {}
+        self.a["routes"]["6"] = []
+        for answers, missing in ((["2001:db8:42::7", ""], "prefix"), (["48", ""], "gateway")):
+            ask = Mock(side_effect=answers)
+            with self.assertRaises(ProviderSettingsError) as failure:
+                fresh(self.a, self.b, self.args, ask)
+            self.assertEqual((failure.exception.role, failure.exception.field), ("A", missing))
+            self.assertEqual(ask.call_count, 2)
+        last = Mock(return_value="2001:db8:42::1")
+        plan = fresh(self.a, self.b, self.args, last)
+        self.assertEqual(last.call_count, 1)
+        self.assertEqual(
+            (plan["a6"], plan["a_prefix"], plan["gateway"]),
+            ("2001:db8:42::7", 48, "2001:db8:42::1"),
+        )
+
     def test_same_machine_or_overlapping_route_is_rejected(self):
         with self.assertRaises(ValueError):
             pair_id(self.a, self.a)
@@ -159,7 +180,7 @@ class InstallerTest(unittest.TestCase):
                     self.assertEqual(
                         [ipaddress.ip_interface(x).version for x in assigned], expected
                     )
-                    self.assertEqual(cfg["Peer"]["Endpoint"], f'{p[role.lower()+"4"]}:1234')
+                    self.assertEqual(cfg["Peer"]["Endpoint"], f"{p[role.lower() + '4']}:1234")
                 uri = urlsplit((dest / f"{role}-Xray.txt").read_text().strip())
                 self.assertEqual((uri.hostname, uri.port), (p[role.lower() + "4"], 443))
 

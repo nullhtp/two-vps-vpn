@@ -24,6 +24,7 @@ class SetupSteps:
     def __init__(self, screen, connection):
         self.screen, self.connection = screen, connection
         self.edit = False
+        self.resuming = False
         self.checkpoint = lambda number: None
 
     def __call__(self, plan, state):
@@ -230,6 +231,7 @@ def setup(screen, perform, saved, draft=None):
             return False
         reuse = choice == 0
     while True:
+        resuming = reuse
         if reuse:
             connection = {k: saved[k] for k in ("a", "a_port", "b", "b_port")}
             connection["a_v4"] = saved["a"].rsplit("@", 1)[-1]
@@ -253,6 +255,7 @@ def setup(screen, perform, saved, draft=None):
             "If your login needs administrator rights, enter its password again when prompted."
         )
         steps = SetupSteps(screen, connection)
+        steps.resuming = resuming
         try:
             result = perform("setup", connection=connection, review=steps)
         except StepStopped:

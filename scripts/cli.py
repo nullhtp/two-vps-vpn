@@ -22,7 +22,7 @@ from guests import (
     print_result,
 )
 from home import read_check, record_check
-from issues import CheckIssue, cause, safe_versions
+from issues import CheckIssue, ProviderSettingsError, cause, safe_versions
 from login_session import LoginSession
 from plan import addresses, choose, fresh, legacy, pair_id
 from profiles import (
@@ -315,31 +315,30 @@ def execute(args, ask, root, last, hosts, progress=None):
         def inspect_link():
             result = inspect()
             plan = result[2]
-            if (not result[4] and plan.get("add_peer_route")) or (
-                plan.get("add_v6") and plan["a6"] not in dict(addresses(result[0], 6))
-            ):
+            ready = all(h["complete"] or h["legacy"] for h in result[:2])
+            if ready and plan["a6"] not in dict(addresses(result[0], 6)):
+                raise ProviderSettingsError(
+                    "A", "address", "Server A no longer has its configured public IPv6 address."
+                )
+            if not ready and (plan.get("add_v6") or plan.get("add_peer_route")):
                 print(
                     "A needs the provider settings in the plan. The live link check follows service startup.",
                     flush=True,
                 )
             else:
                 status = a.read("path_check.py", plan["a6"], plan["b6"], str(plan["btcp"]))["path"]
-                if (
-                    status == "unreachable"
-                    or result[4]
-                    and all(h["complete"] or h["legacy"] for h in result[:2])
-                    and status != "open"
-                ):
+                if status == "unreachable" or ready and status != "open":
                     raise CheckIssue("network")
                 msg = {
                     "open": "B accepted A's IPv6 TCP connection.",
-                    "refused": "IPv6 round trip confirmed. The VPN port will open during installation.",
+                    "refused": "A received a TCP refusal over IPv6. The VPN port will be checked again after installation.",
                     "timeout": "B did not answer on the selected port yet. The link will be checked after service startup.",
                 }
                 print(msg[status], flush=True)
             return result
 
         info_a, info_b, p, layout, known, flags, pair = steps.run(2, inspect_link, "network")
+        args.identified_pair = pair
     else:
         info_a, info_b, p, layout, known, flags, pair = inspect()
     folder = root / pair
@@ -440,6 +439,8 @@ def execute(args, ask, root, last, hosts, progress=None):
         checked = int(time.time())
         for row in rows:
             row.update(versions=versions, checked=checked)
+        if args.profiles_dir and all(row["ok"] for row in rows):
+            remember_folder(root, pair, profiles, p)
         print(report(rows), flush=True)
         return rows
 
@@ -478,6 +479,25 @@ def execute(args, ask, root, last, hosts, progress=None):
             state = "resume"
         else:
             state = "new"
+        if getattr(args, "resume_internet", None) == pair and state in ("ready", "existing"):
+            saved_profiles = owner_folder(root, pair)
+            if all(
+                (saved_profiles / name).is_file() for name in ("A-Xray.txt", "A-AmneziaVPN.conf")
+            ):
+
+                def repeat_internet():
+                    for proto in ("tcp", "udp"):
+                        verify_endpoint(saved_profiles, p, proto)
+                    verify_servers(hosts, p, layout)
+                    verify_clients(hosts, p, layout, args, saved_profiles, ensure(root / "cache"))
+
+                steps.run(
+                    4,
+                    repeat_internet,
+                    "client",
+                    "Resuming the internet check with your saved profiles.",
+                )
+                return SetupResult(saved_profiles)
         if not args.review(p, state):
             return None
         private(root / "hosts.json", json.dumps(last))
@@ -823,12 +843,16 @@ def run_command(args, root, batch, ask, progress):
             endpoints = {k: names[k] for k in ("a", "b", "a_port", "b_port")}
             old = read_draft(root)
             if old.get("endpoints") == endpoints:
+                if old.get("step") == 4 and args.review.resuming:
+                    args.resume_internet = old.get("pair")
                 for key in ("a_v6", "a_gateway"):
                     if not getattr(args, key) and old.get(key):
                         setattr(args, key, old[key])
 
             def checkpoint(number):
                 data = {"endpoints": endpoints, "step": number}
+                if getattr(args, "identified_pair", None):
+                    data["pair"] = args.identified_pair
                 for key in ("a_v6", "a_gateway"):
                     if getattr(args, key):
                         data[key] = getattr(args, key)
