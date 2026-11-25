@@ -1,0 +1,27 @@
+[workspace]
+members = ["crates/domain", "crates/platform", "crates/application", "crates/desktop", "crates/node"]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.94"
+publish = false
+
+[workspace.dependencies]
+vpn-domain = { path = "crates/domain" }
+vpn-platform = { path = "crates/platform" }
+vpn-application = { path = "crates/application" }
+anyhow = "1"
+base64 = "0.22"
+flate2 = "1"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+url = "2"
+
+[profile.release]
+strip = true
+lto = "thin"

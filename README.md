@@ -4,7 +4,7 @@
 
 Личный VPN на двух серверах. Телефон или компьютер подключается к серверу **A в России** по IPv4. Профиль с прямым выходом отправляет трафик к российским IP сразу с A, к остальным — через **B за рубежом**.
 
-[Скачать для macOS, Windows или Linux](https://github.com/nullhtp/two-vps-vpn/releases/latest) · [Инструкции по обслуживанию](docs/operations.ru.md)
+[Скачать для macOS, Windows или Linux](https://github.com/nullhtp/two-vps-vpn/releases/latest) · [Инструкции по обслуживанию](docs/operations.ru.md) · [Тестовая версия на Rust с Docker Compose](docs/container-stack.md)
 
 ![Главное меню VPN Access на русском. Для начала выделен пункт «Настроить VPN на двух серверах».](docs/images/home-ru.png)
 
