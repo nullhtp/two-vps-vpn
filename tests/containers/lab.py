@@ -22,15 +22,17 @@ from urllib.parse import parse_qs, urlsplit
 NODE = "vpn-access-node:2.0.0"
 HOST = "vpn-access-test-host:28.5.2"
 ROOT = Path(__file__).resolve().parents[2]
-V4 = "198.51.100."
-V6 = "2001:db8:a917::"
+# Xray rejects documentation and private destinations. Model globally reachable
+# addresses (AS112 space) exclusively on a Docker --internal bridge; nothing is advertised.
+V4 = "192.31.196."
+V6 = "2620:4f:8000:a917::"
 ENDPOINTS = {"ru": 31, "world": 32, "reality": 33}
 
 
 def run(*parts, data=None, check=True, timeout=180, quiet=False):
     proc = subprocess.run(
         [str(x) for x in parts],
-        input=data,
+        input=b"" if data is None else data,
         capture_output=True,
         timeout=timeout,
         check=False,
@@ -139,6 +141,12 @@ class Lab:
             self.prefix,
         )
         self.network_created = True
+        assert (
+            run(
+                "docker", "network", "inspect", "--format", "{{.Internal}}", self.prefix
+            ).stdout.strip()
+            == b"true"
+        )
         run(
             "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", self.tmp / "client-key"
         )
@@ -160,9 +168,17 @@ class Lab:
             "-out",
             self.ca,
         )
-        dns_args = ["--no-daemon", "--no-resolv", "--no-hosts", "--bind-interfaces"]
+        dns_args = [
+            "--no-daemon",
+            "--no-resolv",
+            "--no-hosts",
+            "--bind-interfaces",
+            "--local=/test/",
+        ]
         dns_args.extend(
-            f"--address=/{name}.test/{V4}{num}" for name, num in ENDPOINTS.items()
+            f"--address=/{name}.test/{prefix}{num}"
+            for name, num in ENDPOINTS.items()
+            for prefix in (V4, V6)
         )
         self.start("dns", 53, HOST, ["--entrypoint", "dnsmasq"], dns_args)
         nginx = self.tmp / "https.conf"
