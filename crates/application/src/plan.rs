@@ -156,6 +156,8 @@ pub fn discover(a: &mut Ssh, b: &mut Ssh, sni: &str) -> Result<Deployment> {
         relay_udp: Ports::choose(&mut ap.udp, &[1235, 1236])?,
         transit,
         sni: sni.to_string(),
+        direct_sni: None,
+        dedicated_bridge: false,
     };
     p.validate()?;
     Ok(p)

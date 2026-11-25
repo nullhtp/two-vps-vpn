@@ -27,6 +27,8 @@ fn config(role: Role) -> NodeConfig {
             relay_udp: 1235,
             transit: 51873,
             sni: "example.org".into(),
+            direct_sni: None,
+            dedicated_bridge: false,
         },
     }
 }

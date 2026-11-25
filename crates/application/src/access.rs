@@ -99,7 +99,13 @@ impl Stack {
             let path = folder.join(format!("{role}-Xray.txt"));
             store::atomic(
                 &path,
-                profile::reality_link(&format!("{ip}:{tcp}"), &p.sni, &reality, role)?.as_bytes(),
+                profile::reality_link(
+                    &format!("{ip}:{tcp}"),
+                    p.server_name(g.gateway()),
+                    &reality,
+                    role,
+                )?
+                .as_bytes(),
             )?;
             paths.push(path);
         }
