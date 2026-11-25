@@ -4,14 +4,22 @@
 
 Личный VPN на двух VPS. Устройство подключается к A в России по IPv4. Российские IP открываются с A, остальные — с B за рубежом. Приложение для macOS, Windows и Linux настраивает серверы по SSH и выдаёт доступ по QR-коду или файлу.
 
-[Скачать сборку из main](https://github.com/nullhtp/two-vps-vpn/actions/workflows/rust-containers.yml?query=branch%3Amain+event%3Apush) · [Управление и резервные копии](docs/operations.ru.md)
+## Скачать
+
+| Система | Intel / AMD (x64) | ARM64 |
+| --- | --- | --- |
+| macOS | [Mac с Intel](https://github.com/nullhtp/two-vps-vpn/releases/latest/download/VPNAccess-macOS-x64.tar.gz) | [Mac с Apple Silicon](https://github.com/nullhtp/two-vps-vpn/releases/latest/download/VPNAccess-macOS-arm64.tar.gz) |
+| Windows | [Windows x64](https://github.com/nullhtp/two-vps-vpn/releases/latest/download/VPNAccess-Windows-x64.zip) | [Windows ARM64](https://github.com/nullhtp/two-vps-vpn/releases/latest/download/VPNAccess-Windows-arm64.zip) |
+| Linux | [Linux x64](https://github.com/nullhtp/two-vps-vpn/releases/latest/download/VPNAccess-Linux-x64.tar.gz) | [Linux ARM64](https://github.com/nullhtp/two-vps-vpn/releases/latest/download/VPNAccess-Linux-arm64.tar.gz) |
+
+[Последний релиз](https://github.com/nullhtp/two-vps-vpn/releases/latest) · [Контрольные суммы SHA‑256](https://github.com/nullhtp/two-vps-vpn/releases/latest/download/SHA256SUMS) · [Управление и резервные копии](docs/operations.ru.md)
 
 ![Главное меню VPN Access с настройкой серверов, выдачей доступа и проверкой маршрута](docs/images/home-ru.png)
 
 ## Первый запуск
 
 1. Подготовьте два Linux VPS на Intel/AMD x86‑64 с публичными IPv4, IPv6, TUN и доступом root или sudo. Для автоматической установки Docker подойдёт Ubuntu. Между серверами должен работать IPv6.
-2. На странице сборок откройте последний успешный запуск. В **Artifacts** скачайте **native-** для своей ОС и процессора. Распакуйте ZIP, затем архив внутри. На Mac откройте `Open VPN Access.command`, в Windows — `VPNAccess.exe`, в Linux — `./VPNAccess`.
+2. Скачайте архив для своего компьютера из таблицы выше и распакуйте его целиком. На Mac откройте `Open VPN Access.command`, в Windows — `VPNAccess.exe`, в Linux запустите `./VPNAccess`.
 3. Выберите **Настроить серверы**, введите IP и SSH-логины A и B, проверьте предложенные порты и подтвердите установку. SSH запросит пароли на вашем компьютере. Клавиша **L** переключает язык.
 
 ## Как идёт трафик
