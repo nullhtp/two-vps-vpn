@@ -39,6 +39,7 @@ class Host:
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./@:\[\]-]*", name) or "/" in name:
             raise ValueError("Enter an SSH alias or user@host address.")
         self.role, self.name = role, name
+        self.jump_via = None
         self.port = port
         self.multiplex = os.name != "nt"
         self.ssh = [
@@ -81,7 +82,14 @@ class Host:
         ]
 
     def use_jump(self, via):
-        print("Direct SSH to A is unavailable. Connecting through B.", flush=True)
+        if via.jump_via is self:
+            raise RuntimeError(
+                "Neither server has a direct connection. Check the network and SSH ports."
+            )
+        self.jump_via = via
+        print(
+            f"Direct SSH to {self.role} is unavailable. Connecting through {via.role}.", flush=True
+        )
         if self.multiplex:
             jump = shlex.join([*via.ssh, "-W", "[%h]:%p", via.name])
             self.ssh.extend(["-o", "ProxyCommand=" + jump])

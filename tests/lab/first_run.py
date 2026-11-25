@@ -3,6 +3,7 @@
 import http.server
 import os
 from pathlib import Path
+import re
 import secrets
 import ssl
 import subprocess
@@ -26,9 +27,25 @@ def client():
     # report the actual source address after SNAT on each virtual server.
     sys.path.insert(0, str(ROOT / "scripts"))
     import cli
+    import profiles
     from login_session import LoginSession
 
     read = LoginSession.read
+    private = profiles.private
+
+    def trace_client(path, value):
+        if path.name == "client.json":
+            import json
+
+            obj = json.loads(value)
+            obj["log"] = {
+                "loglevel": "info",
+                "error": str(Path(sys.argv[-1]).parent / "xray-test.log"),
+            }
+            value = json.dumps(obj)
+        private(path, value)
+
+    profiles.private = trace_client
 
     def lab_targets(self, script, *args, **kw):
         if script == "audit.py" and args[2] == "v4":
@@ -274,7 +291,81 @@ def lab(folder):
         ) as server:
             try:
                 assert server.stdout.readline().strip() == b"ready"
-                drive(folder, passwords)
+                try:
+                    drive(folder, passwords)
+                except Exception:
+                    # Only diagnostic lines from the disposable instances. Never dump an Xray configuration.
+                    for role, unit in (("a", "two-vps-relay"), ("b", "two-vps-xray")):
+                        run(
+                            "docker",
+                            "exec",
+                            NET + "-" + role,
+                            "journalctl",
+                            "-u",
+                            unit,
+                            "--no-pager",
+                            "-n",
+                            "12",
+                            "-o",
+                            "cat",
+                        )
+                    for chain in ("xray_out", "choose", "nat"):
+                        run(
+                            "docker",
+                            "exec",
+                            NET + "-b",
+                            "nft",
+                            "list",
+                            "chain",
+                            "inet",
+                            "two_vps_vpn",
+                            chain,
+                        )
+                    run("docker", "cp", folder / "cert.pem", NET + "-b:/tmp/lab-ca.crt")
+                    for h, ip in (("ru", RU), ("world", WORLD)):
+                        dest = h + ".vpn.test"
+                        print("Direct HTTPS from the Xray service account to", dest, flush=True)
+                        subprocess.run(
+                            [
+                                "docker",
+                                "exec",
+                                NET + "-b",
+                                "runuser",
+                                "-u",
+                                "tvpn-xray",
+                                "--",
+                                "curl",
+                                "-sS",
+                                "--max-time",
+                                "6",
+                                "--cacert",
+                                "/tmp/lab-ca.crt",
+                                "--resolve",
+                                f"{dest}:443:{ip}",
+                                "https://" + dest + "/",
+                            ]
+                        )
+                    subprocess.run(
+                        [
+                            "docker",
+                            "exec",
+                            NET + "-b",
+                            "runuser",
+                            "-u",
+                            "tvpn-xray",
+                            "--",
+                            "curl",
+                            "-sSIL",
+                            "--max-time",
+                            "8",
+                            "https://www.wikipedia.org/",
+                        ]
+                    )
+                    log = folder / "xray-test.log"
+                    if log.is_file():
+                        lines = log.read_text(errors="replace").splitlines()
+                        print(re.sub(r"[a-zA-Z0-9_/+=-]{32,}", "…", "\n".join(lines[-25:])))
+                    raise
             finally:
                 server.stdin.close()
     finally:

@@ -200,6 +200,7 @@ def batch_input(screen):
 
 def run(perform, saved=None):
     saved = {} if saved is None else saved
+    setup_defaults = dict(saved)
     first_time = not saved
     with terminal_display() as ansi:
         screen = Screen(ansi)
@@ -223,7 +224,7 @@ def run(perform, saved=None):
                 return
             try:
                 if action == 4:
-                    if setup(screen, perform, saved):
+                    if setup(screen, perform, setup_defaults):
                         first_time = False
                     continue
                 if action == 3:

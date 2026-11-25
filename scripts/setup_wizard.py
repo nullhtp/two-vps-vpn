@@ -86,6 +86,7 @@ def setup(screen, perform, saved):
     exit_server = server_fields(screen, "b", saved, entry["a_v4"])
     if not exit_server:
         return False
+    saved.update({**entry, **exit_server})
     print("\nThe terminal will ask for each server's password when needed. Typing stays hidden.")
     print(
         "On a first login, compare the SSH fingerprint with your provider's panel before typing yes."
@@ -117,7 +118,17 @@ def setup(screen, perform, saved):
             description += (
                 "\nFor the check, disconnect any other device using this same owner profile."
             )
-        return screen.choose("Review your servers", [action, "Go back"], description) == 0
+        while True:
+            selection = screen.choose(
+                "Review your servers",
+                [action, "Go back", "Show ports for my provider"],
+                description,
+            )
+            if selection != 2:
+                return selection == 0
+            screen.heading("Provider firewall settings")
+            firewall_help(p)
+            input("Press Enter to return to the review. ")
 
     result = perform("setup", connection={**entry, **exit_server}, review=review)
     if result is None:

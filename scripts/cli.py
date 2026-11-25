@@ -182,7 +182,7 @@ def install(hosts, p, deps, artifacts):
 def execute(args, ask, root, last, hosts, progress=None):
     a, b = hosts
     guided = args.command == "setup"
-    info_b = b.read("discover.py")
+    info_b = b.read("discover.py", via=a)
     if args.command in ("users", "revoke"):
         access = GuestAccess(b, info_b, root)
         result = access.devices() if args.command == "users" else access.revoke(args.device)
@@ -315,7 +315,12 @@ def execute(args, ask, root, last, hosts, progress=None):
                     raise RuntimeError(
                         h.role + ": inactive services: " + ", ".join(wanted - set(info["units"]))
                     )
-        verify_servers(hosts, p, layout)
+        try:
+            verify_servers(hosts, p, layout)
+        except (OSError, RuntimeError, subprocess.CalledProcessError):
+            if guided:
+                firewall_help(p)
+            raise
         if layout == "legacy":
             print("The original installation is running. Use your existing device profiles.")
         private(root / "hosts.json", json.dumps(last))

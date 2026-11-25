@@ -118,6 +118,7 @@ class LoginSession(Host):
         message = "\n".join(self.errors).encode()
         if via and self.proc.returncode == 255 and network_failure(message):
             self._close_process()
+            via.connect()
             self.use_jump(via)
             if self._start():
                 return
@@ -129,6 +130,12 @@ class LoginSession(Host):
         elif network_failure(message):
             hint = (
                 "Check the IP and port in the provider's panel and make sure the server is online."
+            )
+        elif b"permission denied (publickey)" in message.lower():
+            hint = "This server only accepts SSH keys. Ask the provider how to enable password login for this account, or use its existing SSH key."
+        elif b"expired" in message.lower():
+            hint = (
+                "Use the provider's web console to change the expired password, then reopen setup."
             )
         else:
             hint = "Check the login and password. The account needs administrator access (root or sudo) on Ubuntu."

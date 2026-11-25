@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import cli
+from login_session import LoginSession
 from setup_wizard import endpoint, server_fields
 from test_install import host
 
@@ -128,6 +129,36 @@ class SetupTest(unittest.TestCase):
         self.assertFalse((self.state / "hosts.json").exists())
         self.assertFalse(list(self.state.rglob("device.json")))
         self.assertEqual(self.actions, [])
+
+    def test_blocked_admin_address_uses_other_server_but_changed_identity_stops(self):
+        for error, can_jump in (
+            (b"Connection timed out", True),
+            (b"Host key verification failed", False),
+        ):
+            entry = Mock(role="A", jump_via=None)
+            session = LoginSession("B", "root@192.0.2.2", 22, None, self.state.parent, True)
+
+            def start():
+                if session.errors:
+                    return True
+                session.proc = Mock(returncode=255)
+                session.errors.append(error.decode())
+                return False
+
+            with (
+                patch.object(session, "_start", side_effect=start),
+                patch.object(session, "_close_process"),
+                redirect_stdout(io.StringIO()),
+            ):
+                if can_jump:
+                    entry.ssh, entry.name, entry.port = ["ssh"], "user@192.0.2.1", 2222
+                    session.connect(via=entry)
+                    entry.connect.assert_called_once()
+                    self.assertIs(session.jump_via, entry)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "fingerprint"):
+                        session.connect(via=entry)
+                    entry.connect.assert_not_called()
 
     def test_entry_errors_and_missing_provider_ipv6(self):
         with self.assertRaises(ValueError):
