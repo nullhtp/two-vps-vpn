@@ -4,7 +4,7 @@
 
 A personal VPN on two servers. A phone or computer connects over IPv4 to **server A in Russia**. With a direct-exit profile, Russian IP destinations see A’s address. All other public destinations see the address of **server B abroad**.
 
-[Download for macOS, Windows or Linux](https://github.com/nullhtp/two-vps-vpn/releases/latest) · [Operations guide](docs/operations.en.md)
+[Download for macOS, Windows or Linux](https://github.com/nullhtp/two-vps-vpn/releases/latest) · [Operations guide](docs/operations.en.md) · [Test the Rust edition with Docker Compose](docs/container-stack.en.md)
 
 ![VPN Access home screen in English, with “Set up my VPN on two servers” selected.](docs/images/home-en.png)
 

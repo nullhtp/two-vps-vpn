@@ -22,3 +22,5 @@ access/
 *.vpn
 *.tvpn
 Scan.html
+
+/target/
