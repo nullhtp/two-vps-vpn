@@ -17,6 +17,7 @@ from pathlib import Path
 from app_release import platform_label, verify_manifest, version_number
 from app_version import VERSION
 from controller import local_lock, make_private_subdir, prepare_state, state_directory
+from i18n import configure, tr
 from profiles import private
 
 BINARY_LIMIT = 256 * 1024 * 1024
@@ -53,13 +54,13 @@ def unpack(archive, destination, label):
         if isdir and name.rstrip("/") == directory:
             return
         if name not in allowed or name in seen or not regular or not 0 < size <= allowed[name]:
-            raise ValueError("The archive contains unexpected files or links.")
+            raise ValueError(tr("The archive contains unexpected files or links."))
         seen.add(name)
         if name == expected:
             with reader() as src, destination.open("xb") as out:
                 shutil.copyfileobj(src, out)
             if destination.stat().st_size != size:
-                raise ValueError("The extracted program has an unexpected size.")
+                raise ValueError(tr("The extracted program has an unexpected size."))
 
     if label.startswith("Windows-"):
         with zipfile.ZipFile(archive) as bundle:
@@ -83,7 +84,7 @@ def unpack(archive, destination, label):
                     lambda item=item: bundle.extractfile(item),
                 )
     if expected not in seen:
-        raise ValueError("The downloaded archive has no VPN Access program.")
+        raise ValueError(tr("The downloaded archive has no VPN Access program."))
     destination.chmod(0o700)
 
 
@@ -104,16 +105,16 @@ class AppUpdates:
             or "active" not in state
             or set(state) - {"active", "previous"}
         ):
-            raise ValueError("The saved application selection is invalid.")
+            raise ValueError(tr("The saved application selection is invalid."))
         for ref in state.values():
             if ref is not None:
                 if not isinstance(ref, dict) or set(ref) != {"version", "sha256"}:
-                    raise ValueError("Invalid saved app version.")
+                    raise ValueError(tr("Invalid saved app version."))
                 version_number(ref["version"])
                 if not isinstance(ref["sha256"], str) or not re.fullmatch(
                     "[0-9a-f]{64}", ref["sha256"]
                 ):
-                    raise ValueError("The saved program digest is invalid.")
+                    raise ValueError(tr("The saved program digest is invalid."))
         return state
 
     def binary(self, ref):
@@ -122,23 +123,23 @@ class AppUpdates:
     def checked(self, ref):
         path = self.binary(ref)
         if path.is_symlink() or not path.is_file() or checksum(path) != ref["sha256"]:
-            raise ValueError("The selected VPN Access program is missing or damaged.")
+            raise ValueError(tr("The selected VPN Access program is missing or damaged."))
         return path
 
     def apply(self, github, reviewed, running=VERSION):
         if reviewed.label != self.label or version_number(reviewed.version) <= version_number(
             running
         ):
-            raise ValueError("Choose a newer stable release for this computer.")
+            raise ValueError(tr("Choose a newer stable release for this computer."))
         make_private_subdir(self.folder)
         with local_lock(self.folder / ".lock"):
             state = self.state()
             active = state["active"]
             current = active["version"] if active else self.base
             if current != running:
-                raise ValueError("An update is already selected. Close and reopen VPN Access.")
+                raise ValueError(tr("An update is already selected. Close and reopen VPN Access."))
             if github.latest(self.label) != reviewed:
-                raise ValueError("The release changed. Check for updates again before installing.")
+                raise ValueError(tr("The release changed. Check for updates again before installing."))
             with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
                 temp = Path(tmp)
                 manifest = io.BytesIO()
@@ -151,7 +152,7 @@ class AppUpdates:
                 try:
                     unpack(archive, program, self.label)
                 except (tarfile.TarError, zipfile.BadZipFile, EOFError) as exc:
-                    raise ValueError("The downloaded release archive could not be opened.") from exc
+                    raise ValueError(tr("The downloaded release archive could not be opened.")) from exc
                 env = child_env()
                 for flag in ("--app-version", "--self-test"):
                     result = subprocess.run(
@@ -168,7 +169,7 @@ class AppUpdates:
                         and result.stdout.decode().strip() != reviewed.version
                     ):
                         raise ValueError(
-                            "The downloaded program failed its version or startup check."
+                            tr("The downloaded program failed its version or startup check.")
                         )
                 ref = {"version": reviewed.version, "sha256": checksum(program)}
                 target = self.binary(ref)
@@ -185,9 +186,9 @@ class AppUpdates:
         with local_lock(self.folder / ".lock"):
             state = self.state()
             if reviewed is not None and state != reviewed:
-                raise ValueError("The selected version has changed. Review the rollback again.")
+                raise ValueError(tr("The selected version has changed. Review the rollback again."))
             if "previous" not in state:
-                raise ValueError("There is no previous app version to restore.")
+                raise ValueError(tr("There is no previous app version to restore."))
             ref = state["previous"]
             if ref:
                 self.checked(ref)
@@ -218,6 +219,7 @@ def launch(entry):
     if argv == ["--app-version"]:
         print(VERSION)
         return
+    configure(managed_root(argv))
     options = argv[: argv.index("--")] if "--" in argv else argv
     try:
         try:
@@ -228,7 +230,7 @@ def launch(entry):
             return entry()
         if "--rollback-app" in options and "--help" not in options and "-h" not in options:
             prepare_state(manager.root)
-            print("Restored VPN Access " + manager.rollback() + ". Reopen your usual launcher.")
+            print(tr("Restored VPN Access ") + manager.rollback() + tr(". Reopen your usual launcher."))
             return
         if os.environ.get("TVPN_MANAGED_CHILD") != "1" and manager.pointer.is_file():
             prepare_state(manager.root)
@@ -238,7 +240,7 @@ def launch(entry):
                     program = manager.checked(selected)
             except (ValueError, KeyError, OSError, TypeError):
                 print(
-                    "The saved update could not start. Using the original launcher. Open Update VPN Access to restore the previous version.",
+                    tr("The saved update could not start. Using the original launcher. Open Update VPN Access to restore the previous version."),
                     file=sys.stderr,
                 )
             else:

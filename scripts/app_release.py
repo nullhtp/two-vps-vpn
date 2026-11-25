@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from i18n import tr
 from profiles import client_tls_context
 
 REPO = "nullhtp/two-vps-vpn"
@@ -24,7 +25,7 @@ def version_number(tag):
     if not isinstance(tag, str) or not re.fullmatch(
         r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", tag
     ):
-        raise ValueError("The release has an unsupported version number.")
+        raise ValueError(tr("The release has an unsupported version number."))
     return tuple(map(int, tag[1:].split(".")))
 
 
@@ -34,7 +35,7 @@ def platform_label():
         platform.machine().lower()
     )
     if not system or not arch:
-        raise ValueError("This operating system or processor has no native release.")
+        raise ValueError(tr("This operating system or processor has no native release."))
     return system + "-" + arch
 
 
@@ -76,7 +77,7 @@ class AssetRedirect(HTTPRedirectHandler):
                 or (dest.hostname or "").endswith(".githubusercontent.com")
             )
         ):
-            raise ValueError("GitHub returned an unexpected download location.")
+            raise ValueError(tr("GitHub returned an unexpected download location."))
         redirect = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirect and dest.hostname != "api.github.com":
             redirect.remove_header("Authorization")
@@ -103,7 +104,7 @@ class Release:
 def asset(data, filename, maximum):
     rows = [r for r in data if isinstance(r, dict) and r.get("name") == filename]
     if len(rows) != 1:
-        raise ValueError("The stable release does not have exactly one copy of " + filename + ".")
+        raise ValueError(tr("The stable release does not have exactly one copy of ") + filename + ".")
     row = rows[0]
     number, size, digest = row.get("id"), row.get("size"), row.get("digest")
     if (
@@ -115,7 +116,7 @@ def asset(data, filename, maximum):
         or not isinstance(digest, str)
         or not re.fullmatch("sha256:[0-9a-f]{64}", digest)
     ):
-        raise ValueError("GitHub did not supply a valid digest and size for " + filename + ".")
+        raise ValueError(tr("GitHub did not supply a valid digest and size for ") + filename + ".")
     return Asset(number, digest[7:], size)
 
 
@@ -125,14 +126,14 @@ def from_metadata(data, label):
         or data.get("draft") is not False
         or data.get("prerelease") is not False
     ):
-        raise ValueError("A stable published release is required.")
+        raise ValueError(tr("A stable published release is required."))
     version = data.get("tag_name")
     version_number(version)
     filename = archive_name(label)
     rows = data.get("assets")
     if not isinstance(rows, list):
-        raise ValueError("The release asset list is missing.")
-    raw = data.get("body") or "No release notes supplied."
+        raise ValueError(tr("The release asset list is missing."))
+    raw = data.get("body") or tr("No release notes supplied.")
     notes = "".join(ch for ch in str(raw) if ch == "\n" or ch.isprintable())
     return Release(
         version,
@@ -148,7 +149,7 @@ class GitHub:
     def __init__(self, token):
         if not token:
             raise AccessRequired(
-                "Sign in with a GitHub account that can read the private VPN Access repository."
+                tr("Sign in with a GitHub account that can read the private VPN Access repository.")
             )
         self._token = token
         self._opener = build_opener(AssetRedirect(), HTTPSHandler(context=client_tls_context()))
@@ -163,19 +164,19 @@ class GitHub:
         except HTTPError as exc:
             if exc.code in (401, 403, 404):
                 raise AccessRequired(
-                    "Check that your GitHub account or token has read access to " + REPO + "."
+                    tr("Check that your GitHub account or token has read access to ") + REPO + "."
                 ) from None
-            raise ValueError(f"GitHub returned HTTP {exc.code}. Retry the update check.") from None
+            raise ValueError(tr("GitHub returned HTTP {0}. Retry the update check.").format(exc.code)) from None
         except URLError:
             raise ValueError(
-                "Could not reach GitHub securely. Check the network and retry."
+                tr("Could not reach GitHub securely. Check the network and retry.")
             ) from None
 
     def latest(self, label):
         with self.open("latest", "application/vnd.github+json") as source:
             raw = source.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
-            raise ValueError("The release description is too large.")
+            raise ValueError(tr("The release description is too large."))
         return from_metadata(json.loads(raw), label)
 
     def download(self, item, output):
@@ -187,11 +188,11 @@ class GitHub:
                     break
                 total += len(chunk)
                 if total > item.size:
-                    raise ValueError("The download exceeded the size published by GitHub.")
+                    raise ValueError(tr("The download exceeded the size published by GitHub."))
                 digest.update(chunk)
                 output.write(chunk)
         if total != item.size or digest.hexdigest() != item.digest:
-            raise ValueError("The downloaded file did not match GitHub's SHA-256 and size.")
+            raise ValueError(tr("The downloaded file did not match GitHub's SHA-256 and size."))
 
 
 def verify_manifest(raw, release):
@@ -202,5 +203,5 @@ def verify_manifest(raw, release):
             matches.append(fields[0])
     if matches != [release.archive.digest]:
         raise ValueError(
-            "SHA256SUMS disagrees with the archive digest. Your installed version is still selected."
+            tr("SHA256SUMS disagrees with the archive digest. Your installed version is still selected.")
         )

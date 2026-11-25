@@ -9,6 +9,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from i18n import tr
+
 
 def state_directory():
     if os.name == "nt":
@@ -50,13 +52,13 @@ def prepare_state(root):
         )
         if result.returncode:
             raise ValueError(
-                f"Choose a private NTFS state folder owned by your Windows account: {root}"
+                tr("Choose a private NTFS state folder owned by your Windows account: {0}").format(root)
             )
     else:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
             raise ValueError(
-                f"The state folder must belong to you and have permissions 700: {root}"
+                tr("The state folder must belong to you and have permissions 700: {0}").format(root)
             )
 
 
@@ -160,7 +162,7 @@ def read_clipboard():
             if result.returncode == 0:
                 if len(result.stdout) > 65536:
                     raise ValueError(
-                        "Copy just the connection details for one server (up to 64 KB)."
+                        tr("Copy just the connection details for one server (up to 64 KB).")
                     )
                 return result.stdout.decode("utf8", "replace")
     return None

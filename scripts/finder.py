@@ -1,6 +1,7 @@
 """Searchable actions and guest devices for the active server pair."""
 
 from device_ui import actions
+from i18n import search_terms, tr
 from terminal_ui import ListCursor, Navigate
 
 HOME = [
@@ -13,6 +14,7 @@ HOME = [
     ("route", "Which exit does a website use?", "lookup route domain myip"),
     ("maintenance", "Backup and maintenance", "alerts server updates"),
     ("update-app", "Update VPN Access", "upgrade program restore app"),
+    ("language", "Language / Язык", "language settings язык языки настройки русский english"),
 ]
 EXTRA = [
     ("backup-create", "Create encrypted backup", "save backup export"),
@@ -28,18 +30,18 @@ def find(screen, perform, query="", rows=None, configured=True):
     screen.finding = True
     try:
         known = rows if rows is not None else perform("cached-devices") if configured else []
-        entries = [(title, title + " " + alias, code, None) for code, title, alias in HOME + EXTRA]
+        entries = [(tr(title), search_terms(title, alias), code, None) for code, title, alias in HOME + EXTRA]
         for row in known or []:
             name = row["name"]
-            entries.append(("Open " + name, "open device " + name, "open-device", row))
+            entries.append((tr("Open ") + name, search_terms("open device ") + " " + name, "open-device", row))
             for action in actions(row):
-                title = action + " for " + name
-                entries.append((title, title, "device-action", (row, action)))
+                title = tr(action) + tr(" for ") + name
+                entries.append((title, search_terms(action) + " " + name, "device-action", (row, action)))
         if rows is None and configured:
             entries.append(
                 (
-                    "Search devices on server " + screen.device_server,
-                    "refresh search devices on " + screen.device_server,
+                    tr("Search devices on server ") + screen.device_server,
+                    search_terms("refresh search devices on ") + screen.device_server,
                     "lookup-devices",
                     None,
                 )
@@ -49,10 +51,10 @@ def find(screen, perform, query="", rows=None, configured=True):
             lookup = None
         cursor = ListCursor(query=query)
         idx = screen.choose(
-            "Find an action or device",
+            tr("Find an action or device"),
             [r[0] for r in entries],
-            "Type words in any order, such as anna qr or backup. Enter opens a result.",
-            section="Find",
+            tr("Type words in any order, such as anna qr or backup. Enter opens a result."),
+            section=tr("Find"),
             searchable=True,
             start_search=True,
             cursor=cursor,

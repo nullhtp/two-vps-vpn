@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 
 from controller import make_private_subdir
+from i18n import tr
 from profiles import private
 
 
@@ -47,10 +48,10 @@ def record_check(root, hosts, kind, ok):
 def home_view(saved, checks, system=None):
     system = system or platform.system()
     computer = {
-        "Darwin": "this Mac",
-        "Windows": "this Windows PC",
-        "Linux": "this Linux computer",
-    }.get(system, "this computer")
+        "Darwin": tr("this Mac"),
+        "Windows": tr("this Windows PC"),
+        "Linux": tr("this Linux computer"),
+    }.get(system, tr("this computer"))
     configured = bool(saved.get("a") and saved.get("b"))
     primary = 0 if configured else 4
     if configured and checks.get("setup", {}).get("ok") is False:
@@ -59,26 +60,26 @@ def home_view(saved, checks, system=None):
         checks.get(k, {}).get("ok") is False for k in ("servers", "connection")
     ):
         primary = 5
-    title = {0: "Connect this computer", 4: "Set up my VPN", 5: "Fix connection"}[primary]
+    title = {0: tr("Connect this computer"), 4: tr("Set up my VPN"), 5: tr("Fix connection")}[primary]
     lines = []
     if configured:
         lines.append(
             "A · " + saved["a"].rsplit("@", 1)[-1] + "     B · " + saved["b"].rsplit("@", 1)[-1]
         )
         if saved.get("_direct_active"):
-            lines.append("Direct entry · Russian sites leave at A · Other sites leave at B")
-        for kind, label in (("connection", "VPN connection"), ("servers", "Servers")):
+            lines.append(tr("Direct entry · Russian sites leave at A · Other sites leave at B"))
+        for kind, label in (("connection", tr("VPN connection")), ("servers", tr("Servers"))):
             if kind in checks:
                 check = checks[kind]
                 stamp = (
                     datetime.fromtimestamp(check["time"])
                     .astimezone()
-                    .strftime("%d %b %Y, %H:%M %Z")
+                    .strftime(tr("%d %b %Y, %H:%M %Z"))
                 )
-                status = "Passed" if check["ok"] else "Needs attention"
-                lines.append(f"{label} · {status} · Checked from {computer}, {stamp}")
+                status = tr("Passed") if check["ok"] else tr("Needs attention")
+                lines.append(tr("{0} · {1} · Checked from {2}, {3}").format(label, status, computer, stamp))
         if not lines[1:]:
-            lines.append(f"No checks recorded on {computer} yet.")
+            lines.append(tr("No checks recorded on {0} yet.").format(computer))
     else:
-        lines.append("Have the IP address and login for each server ready.")
+        lines.append(tr("Have the IP address and login for each server ready."))
     return primary, title, "\n".join(lines)

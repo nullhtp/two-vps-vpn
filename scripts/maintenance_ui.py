@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from i18n import tr
 from terminal_ui import read_report
 
 
@@ -10,28 +11,28 @@ def backup(screen, perform, choice=None):
 
     if choice is None:
         choice = screen.choose(
-            "Move to another computer",
-            ["Create encrypted backup", "Restore encrypted backup", "Back"],
-            "Keep the password separately from your encrypted backup.",
+            tr("Move to another computer"),
+            [tr("Create encrypted backup"), tr("Restore encrypted backup"), tr("Back")],
+            tr("Keep the password separately from your encrypted backup."),
         )
     if choice not in (0, 1):
         return
-    title = "Create encrypted backup" if choice == 0 else "Restore encrypted backup"
-    fields = {"path": "Backup file path"}
+    title = tr("Create encrypted backup") if choice == 0 else tr("Restore encrypted backup")
+    fields = {"path": tr("Backup file path")}
     if choice == 0:
-        fields["extra"] = "External profiles folder (optional)"
-    fields["password"] = "Backup password"
+        fields["extra"] = tr("External profiles folder (optional)")
+    fields["password"] = tr("Backup password")
     if choice == 0:
-        fields["repeat"] = "Repeat password"
+        fields["repeat"] = tr("Repeat password")
     data = dict(screen.drafts.get(title, {}))
 
     def validate():
         if not data.get("path", "").strip():
-            raise FieldError("path", "Enter the backup file path.")
+            raise FieldError("path", tr("Enter the backup file path."))
         if not data.get("password"):
-            raise FieldError("password", "Enter the backup password.")
+            raise FieldError("password", tr("Enter the backup password."))
         if choice == 0 and data.get("repeat") != data["password"]:
-            raise FieldError("repeat", "The two passwords differ.")
+            raise FieldError("repeat", tr("The two passwords differ."))
 
     try:
         if not form(
@@ -54,21 +55,27 @@ def backup(screen, perform, choice=None):
         screen.drafts[title] = {k: v for k, v in data.items() if k in ("path", "extra")}
     screen.drafts.pop(title, None)
     screen.choose(
-        "Backup saved" if choice == 0 else "Restore complete", ["Back"], f"{count} files · {path}"
+        tr("Backup saved") if choice == 0 else tr("Restore complete"), [tr("Back")], tr("{0} files · {1}").format(count, path)
     )
 
 
 def maintenance(screen, perform):
     while True:
         section = screen.choose(
-            "Backup and maintenance",
-            ["Move to another computer", "Server alerts", "Software updates", "Routing profiles", "Back"],
+            tr("Backup and maintenance"),
+            [
+                tr("Move to another computer"),
+                tr("Server alerts"),
+                tr("Software updates"),
+                tr("Routing profiles"),
+                tr("Back"),
+            ],
             hints=[
-                "Save or restore your encrypted backup",
-                "Check the IPv6 link and country database",
-                "Review versions and rollback",
-                "Direct Russian exit or original profiles",
-                "Return home",
+                tr("Save or restore your encrypted backup"),
+                tr("Check the IPv6 link and country database"),
+                tr("Review versions and rollback"),
+                tr("Direct Russian exit or original profiles"),
+                tr("Return home"),
             ],
         )
         if section is None or section == 4:
@@ -88,58 +95,60 @@ def maintenance(screen, perform):
 def server_alerts(screen, perform):
     info = perform("alerts", device=("status",))
     choice = screen.choose(
-        "Server alerts",
-        ["Enable or change alerts", "Disable alerts", "Back"],
+        tr("Server alerts"),
+        [tr("Enable or change alerts"), tr("Disable alerts"), tr("Back")],
         info,
         initial=2,
     )
     if choice == 0:
-        screen.heading("Enable server alerts")
+        screen.heading(tr("Enable server alerts"))
         screen.note(
-            "After three failed checks, record an incident. Record recovery when healthy again. Checks run every minute on the servers."
+            tr("After three failed checks, record an incident. Record recovery when healthy again. Checks run every minute on the servers.")
         )
         url = screen.ask(
-            "HTTPS webhook URL", secret=True, description="Leave blank for the server log only."
+            tr("HTTPS webhook URL"), secret=True, description=tr("Leave blank for the server log only.")
         )
         if url is None:
             return
         url = url.strip()
-        screen.choose("Server alerts", ["Back"], perform("alerts", device=("enable", url)))
+        screen.choose(tr("Server alerts"), [tr("Back")], perform("alerts", device=("enable", url)))
     elif choice == 1:
-        screen.choose("Server alerts", ["Back"], perform("alerts", device=("disable",)))
+        screen.choose(tr("Server alerts"), [tr("Back")], perform("alerts", device=("disable",)))
 
 
 def updates(screen, perform):
     from maintenance import update_text
 
-    screen.heading("Review software updates")
-    screen.note("Reading installed versions and verifying the pinned release files…")
+    screen.heading(tr("Review software updates"))
+    screen.note(tr("Reading installed versions and verifying the pinned release files…"))
     plan = perform("update", device=("plan", None))
-    actions = ["View SHA-256 checksums"]
+    actions = [tr("View SHA-256 checksums")]
     if any(row["change"] for info in plan.values() for row in info["files"].values()) and not any(
         info["pending"] for info in plan.values()
     ):
-        actions.append("Install reviewed update")
+        actions.append(tr("Install reviewed update"))
     if any(info["pending"] or info["last"] for info in plan.values()):
-        actions.append("Restore previous software")
-    actions.append("Back")
+        actions.append(tr("Restore previous software"))
+    actions.append(tr("Back"))
     while True:
         choice = screen.choose(
-            "Installed and candidate versions", actions, update_text(plan), initial=len(actions) - 1
+            tr("Installed and candidate versions"), actions, update_text(plan), initial=len(actions) - 1
         )
         if choice is None or choice == len(actions) - 1:
             return
         if choice == 0:
-            read_report(screen, "File checksums", update_text(plan, hashes=True))
+            read_report(screen, tr("File checksums"), update_text(plan, hashes=True))
             continue
-        operation = "apply" if actions[choice].startswith("Install") else "restore"
+        operation = "apply" if actions[choice] == tr("Install reviewed update") else "restore"
         confirm = screen.choose(
-            "Allow a brief VPN interruption?",
-            ["Keep current software", actions[choice]],
-            "Affected VPN connections may disconnect. Keep this terminal open for the HTTPS checks.",
+            tr("Allow a brief VPN interruption?"),
+            [tr("Keep current software"), actions[choice]],
+            tr(
+                "Affected VPN connections may disconnect. Keep this terminal open for the HTTPS checks."
+            ),
         )
         if confirm == 1:
             screen.heading(actions[choice])
             message = perform("update", device=(operation, plan))
-            screen.choose("Software maintenance", ["Back"], message)
+            screen.choose(tr("Software maintenance"), [tr("Back")], message)
         return

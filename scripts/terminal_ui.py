@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 
+from i18n import tr
 from terminal_events import Mouse, Paste, input_mode, read_key
 
 
@@ -162,6 +163,7 @@ class Screen:
         return lines + [self.style(label, "1")]
 
     def heading(self, title, section="Devices", step=""):
+        section = tr(section)
         cols, height = self.dimensions()
         margin = "  " if cols >= 40 else ""
         lines = self.header(title, section, step, cols - len(margin), height)
@@ -189,23 +191,23 @@ class Screen:
             return []
         back_hint = "Esc " + menu.back if menu.kind in ("field", "find") else "Esc/Q " + menu.back
         if height < 6:
-            hint = "Esc Clear" if searching else back_hint
-            return [self.style(clip("Enter Select  " + hint, cols), "36")]
+            hint = tr("Esc Clear") if searching else back_hint
+            return [self.style(clip(tr("Enter Select  ") + hint, cols), "36")]
         footer = (
-            ["Tab Next", "Shift+Tab Previous", "Enter Continue"]
+            [tr("Tab Next"), tr("Shift+Tab Previous"), tr("Enter Continue")]
             if menu.kind == "field"
-            else ["↑↓ Move", "Enter Select"]
+            else [tr("↑↓ Move"), tr("Enter Select")]
         )
         if self.finder and not self.finding:
-            footer.append("Ctrl+K Find…" if cols >= 34 else "Find…")
+            footer.append(tr("Ctrl+K Find…") if cols >= 34 else tr("Find…"))
         if menu.searchable:
-            footer.append("Esc Clear" if searching else "/ Search")
+            footer.append(tr("Esc Clear") if searching else tr("/ Search"))
         if not searching:
             footer.append(back_hint)
         elif not visible:
-            footer = ["Backspace Edit", "Esc Clear"]
+            footer = [tr("Backspace Edit"), tr("Esc Clear")]
         if cols < 47:
-            footer[0] = "↑↓" if not searching or visible else "⌫ Edit"
+            footer[0] = "↑↓" if not searching or visible else tr("⌫ Edit")
         # Keep shortcut and action together when the footer needs two lines.
         foot = [""]
         for hint in footer:
@@ -231,19 +233,20 @@ class Screen:
         if menu.searchable and height >= 4:
             if searching or query:
                 meta = [
-                    "Search  "
+                    tr("Search  ")
                     + (
                         query
                         or (
-                            "Type an action or device"
+                            tr("Type an action or device")
                             if menu.kind == "find"
-                            else "Type a device name"
+                            else tr("Type a device name")
                         )
                     )
                     + f"   ·   {len(visible)}/{len(menu.items)}"
                 ]
             else:
-                meta = [f"{len(menu.items)} device{'s' if len(menu.items) != 1 else ''}"]
+                count = len(menu.items)
+                meta = [tr("{0} device" if count == 1 else "{0} devices").format(count)]
         if self.ansi and foot:
             # Even in a very short window the focused action gets a line.
             footer_space = max(0, height - len(header) - len(meta) - 1)
@@ -266,7 +269,7 @@ class Screen:
         rows = max(1, available - (1 if scroll and available >= 2 else 0))
         offset = min(max(0, index - rows // 2), max(0, len(visible) - rows))
         lines = list(top)
-        numbered = not self.ansi or len(visible) <= 9
+        numbered = not self.ansi or len(visible) <= 9 or menu.kind == "home"
         digits = len(str(len(visible)))
         show_hints = bool(menu.hints) and (
             cols >= 64 or cols >= 24 and max(map(width, menu.hints)) <= 13
@@ -280,6 +283,8 @@ class Screen:
                 lines.append(self.style(clip(menu.groups[original], cols), "1;36"))
             selected = pos == index
             number = f"{pos + 1:>{digits}}  " if numbered else ""
+            if self.ansi and menu.kind == "home" and pos == 9:
+                number = " L  "
             prefix = ("› " if selected else "  ") + number
             row = clip(prefix + menu.items[original], cols)
             if show_hints:
@@ -292,9 +297,9 @@ class Screen:
             self.hits[len(lines) + 1] = pos
             lines.append(row)
         if not visible:
-            lines.append(clip("No matches. Try a shorter name.", cols))
+            lines.append(clip(tr("No matches. Try a shorter name."), cols))
         if scroll and available >= 2:
-            count = f"{offset + 1}–{min(offset + rows, len(visible))} of {len(visible)}"
+            count = tr("{0}–{1} of {2}").format(offset + 1, min(offset + rows, len(visible)), len(visible))
             lines.append(self.style(clip(count, cols), "2"))
         if self.ansi:
             lines.extend([""] * max(0, height - len(foot) - len(lines)))
@@ -305,7 +310,7 @@ class Screen:
         self.find_hit = None
         for n, line in enumerate(lines, 1):
             plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
-            match = re.search(r"(?:Ctrl\+K )?Find…", plain)
+            match = re.search(r"(?:Ctrl\+K )?" + re.escape(tr("Find…")), plain)
             if match:
                 left = width(plain[: match.start()]) + 1
                 self.find_hit = n, left, left + width(match.group()) - 1
@@ -362,7 +367,9 @@ class Screen:
         start_search=False,
         keywords=None,
         always=None,
+        home=False,
     ):
+        section, back = tr(section), tr(back)
         menu = Menu(
             title,
             items,
@@ -373,7 +380,7 @@ class Screen:
             back,
             hints,
             groups or {},
-            "find" if start_search else "menu",
+            "find" if start_search else "home" if home else "menu",
         )
         query = cursor.query if cursor else ""
         searching = start_search or bool(query) and self.ansi
@@ -415,7 +422,7 @@ class Screen:
                     action_hits[start + len(right) + 1] = n
                     right.append(
                         self.style(
-                            ("› " if n == right_focus else "  ") + action,
+                            ("› " if n == right_focus else "  ") + tr(action),
                             "1;7" if n == right_focus else "36",
                         )
                     )
@@ -429,9 +436,9 @@ class Screen:
             if self.ansi:
                 key = self.key()
             else:
-                hint = ", /text to search" if searchable else ""
+                hint = tr(", /text to search") if searchable else ""
                 key = input(
-                    f"Number{hint}, Enter to select, Q to {back.lower()}, :find to search actions > "
+                    tr("Number{0}, Enter to select, Q to {1}, :find to search actions > ").format(hint, back.lower())
                 ).strip()
                 if key == ":find" and self.finder and not self.finding:
                     self.finder()
@@ -517,7 +524,7 @@ class Screen:
                 if not visible:
                     continue
             elif command in {str(n) for n in range(1, len(visible) + 1)} and (
-                not self.ansi or len(visible) <= 9
+                not self.ansi or len(visible) <= 9 or home
             ):
                 index = int(command) - 1
             else:
@@ -536,7 +543,7 @@ def read_report(screen, title, text, confirm=None):
             screen.heading(title)
             print(text, flush=True)
             return (
-                input(f"  Type YES to {confirm.lower()}, or press Enter to go back > ").strip()
+                input(tr("  Type YES to {0}, or press Enter to go back > ").format(confirm.lower())).strip()
                 == "YES"
             )
         lines = wrap(text, max(9, cols - 4))
@@ -545,20 +552,20 @@ def read_report(screen, title, text, confirm=None):
         page = min(page, last)
         actions = []
         if page < last:
-            actions.append("Next page")
+            actions.append(tr("Next page"))
         if page:
-            actions.append("Previous page")
+            actions.append(tr("Previous page"))
         if confirm and page == last:
             actions.append(confirm)
-        actions.append("Back")
+        actions.append(tr("Back"))
         choice = screen.choose(
             title,
             actions,
             "\n".join(lines[page * size : (page + 1) * size]),
-            section=f"Results · {page + 1}/{last + 1}",
+            section=tr("Results · {0}/{1}").format(page + 1, last + 1),
         )
-        if choice is None or actions[choice] == "Back":
+        if choice is None or actions[choice] == tr("Back"):
             return
         if confirm and actions[choice] == confirm:
             return True
-        page += 1 if actions[choice] == "Next page" else -1
+        page += 1 if actions[choice] == tr("Next page") else -1

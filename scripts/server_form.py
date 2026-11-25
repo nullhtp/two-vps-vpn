@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from controller import read_clipboard
 from forms import FieldError, form
+from i18n import tr
 
 USER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
 ADDRESS = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?")
@@ -22,9 +23,9 @@ def endpoint(text):
     try:
         ip = str(ipaddress.IPv4Address(address))
     except ValueError:
-        raise ValueError("Enter the four-part IPv4 address from the provider's panel.") from None
+        raise ValueError(tr("Enter the four-part IPv4 address from the provider's panel.")) from None
     if colon and (not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535):
-        raise ValueError("The SSH port must be a number between 1 and 65535.")
+        raise ValueError(tr("The SSH port must be a number between 1 and 65535."))
     return ip, int(port) if colon else 22
 
 
@@ -38,14 +39,14 @@ def parse_details(raw):
                 add("port", str(port))
             value = ip
         elif key == "login" and not USER.fullmatch(value):
-            raise ValueError("The pasted SSH login is invalid. Enter it in the Login field.")
+            raise ValueError(tr("The pasted SSH login is invalid. Enter it in the Login field."))
         elif key == "port":
             if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
-                raise ValueError("Enter an SSH port between 1 and 65535.")
+                raise ValueError(tr("Enter an SSH port between 1 and 65535."))
             value = str(int(value))
         if key in found and found[key] != value:
             raise ValueError(
-                "The block contains multiple values for one field. Paste details for one server."
+                tr("The block contains multiple values for one field. Paste details for one server.")
             )
         found[key] = value
 
@@ -71,7 +72,7 @@ def parse_details(raw):
                 args = shlex.split(line)[1:]
             except ValueError:
                 raise ValueError(
-                    "The SSH example could not be read. Enter the three fields below."
+                    tr("The SSH example could not be read. Enter the three fields below.")
                 ) from None
             destination_found = False
             while args:
@@ -96,7 +97,7 @@ def parse_details(raw):
                 parsed = urlsplit(line)
                 port = parsed.port
             except ValueError:
-                raise ValueError("Check the address and port in the pasted SSH URL.") from None
+                raise ValueError(tr("Check the address and port in the pasted SSH URL.")) from None
             if parsed.hostname:
                 add("ip", parsed.hostname)
             if parsed.username:
@@ -129,13 +130,13 @@ def parse_details(raw):
             add("login", user)
             add("ip", host)
     if not found:
-        raise ValueError("No IPv4 address, SSH login or SSH port was recognized.")
+        raise ValueError(tr("No IPv4 address, SSH login or SSH port was recognized."))
     return found
 
 
 def edit_servers(screen, saved):
     fields, initial = {}, {}
-    for role, label in (("a", "A in Russia"), ("b", "B outside Russia")):
+    for role, label in (("a", tr("A in Russia")), ("b", tr("B outside Russia"))):
         user, _, address = saved.get(role, "").rpartition("@")
         initial.update(
             {
@@ -146,9 +147,9 @@ def edit_servers(screen, saved):
         )
         fields.update(
             {
-                role + "ip": label + " · IPv4",
-                role + "login": role.upper() + " · Login",
-                role + "port": role.upper() + " · SSH port",
+                role + "ip": label + tr(" · IPv4"),
+                role + "login": role.upper() + tr(" · Login"),
+                role + "port": role.upper() + tr(" · SSH port"),
             }
         )
     values = saved.setdefault("_setup_fields", initial)
@@ -162,10 +163,10 @@ def edit_servers(screen, saved):
         raw = read_clipboard()
         if not raw or not raw.strip():
             raw = screen.ask(
-                "Paste server " + role.upper() + " details",
+                tr("Paste server ") + role.upper() + tr(" details"),
                 secret=True,
                 multiline=True,
-                description="Paste one hosting-panel block. Only IPv4, login and SSH port are kept.",
+                description=tr("Paste one hosting-panel block. Only IPv4, login and SSH port are kept."),
             )
         if raw:
             apply(role, raw)
@@ -180,21 +181,21 @@ def edit_servers(screen, saved):
             if not USER.fullmatch(login):
                 raise FieldError(
                     role + "login",
-                    "Enter the SSH login from your provider, for example root or ubuntu.",
+                    tr("Enter the SSH login from your provider, for example root or ubuntu."),
                 )
             if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
-                raise FieldError(role + "port", "Enter the SSH port (1–65535).")
+                raise FieldError(role + "port", tr("Enter the SSH port (1–65535)."))
             if ":" in values[role + "ip"]:
                 if int(port) not in (22, embedded):
                     raise FieldError(
                         role + "port",
-                        "The IPv4 field and SSH port field contain different ports.",
+                        tr("The IPv4 field and SSH port field contain different ports."),
                     )
                 port = str(embedded)
             if role == "b" and ip == connection["a_v4"]:
                 raise FieldError(
                     "bip",
-                    "Enter the other server's IP. The two servers need different addresses.",
+                    tr("Enter the other server's IP. The two servers need different addresses."),
                 )
             connection.update({role: login + "@" + ip, role + "_port": int(port)})
             if role == "a":
@@ -213,16 +214,18 @@ def edit_servers(screen, saved):
 
     if form(
         screen,
-        "Your two servers",
+        tr("Your two servers"),
         fields,
         values,
-        section="Server setup · 1 of 4",
-        description="Type the details, or paste a hosting-panel block into a field for A or B. Passwords are entered at sign-in.",
+        section=tr("Server setup · 1 of 4"),
+        description=tr(
+            "Type the details, or paste a hosting-panel block into a field for A or B. Passwords are entered at sign-in."
+        ),
         extra=[
-            ("Paste A details from clipboard", lambda: paste("a")),
-            ("Paste B details from clipboard", lambda: paste("b")),
+            (tr("Paste A details from clipboard"), lambda: paste("a")),
+            (tr("Paste B details from clipboard"), lambda: paste("b")),
         ],
-        submit="Sign in to these servers",
+        submit=tr("Sign in to these servers"),
         validate=validate,
         on_paste=pasted,
     ):

@@ -8,6 +8,7 @@ import ssl
 from datetime import datetime, timezone
 
 from app_version import VERSION
+from i18n import tr
 
 ISSUES = {
     "pass": ("Working", "Both HTTPS exit checks passed."),
@@ -87,6 +88,11 @@ ISSUES = {
 }
 
 
+def issue_text(code):
+    title, detail = ISSUES.get(code, ISSUES["unknown"])
+    return tr(title), tr(detail)
+
+
 class ProviderSettingsError(ValueError):
     def __init__(self, role, field, detail):
         self.role, self.field = role, field
@@ -95,21 +101,19 @@ class ProviderSettingsError(ValueError):
 
     def message(self, host):
         need = {
-            "address": "assigned public IPv6 address",
-            "prefix": "IPv6 prefix length",
-            "gateway": "IPv6 gateway",
+            "address": tr("assigned public IPv6 address"),
+            "prefix": tr("IPv6 prefix length"),
+            "gateway": tr("IPv6 gateway"),
         }[self.field]
         return (
-            f"Hello, please help me configure IPv6 on my VPS (server {self.role}, {host}). "
-            f"I am missing its {need}. Please confirm the assigned public IPv6 address, "
-            "prefix length and default gateway, and whether any setting needs enabling in your panel."
+            tr("Hello, please help me configure IPv6 on my VPS (server {0}, {1}). I am missing its {2}. Please confirm the assigned public IPv6 address, prefix length and default gateway, and whether any setting needs enabling in your panel.").format(self.role, host, need)
         )
 
 
 class CheckIssue(RuntimeError):
     def __init__(self, code):
         self.code = code if code in ISSUES else "unknown"
-        super().__init__(" · ".join(ISSUES[self.code]))
+        super().__init__(" · ".join(issue_text(self.code)))
 
 
 def cause(exc, default="unknown"):
@@ -139,32 +143,34 @@ def safe_versions(values):
 def support_text(rows, code=None, versions=None, checked=None):
     when = datetime.fromtimestamp(checked, timezone.utc) if checked else datetime.now(timezone.utc)
     os_name = platform.system()
-    os_name = os_name if os_name in ("Darwin", "Windows", "Linux") else "Unknown OS"
+    os_name = os_name if os_name in ("Darwin", "Windows", "Linux") else tr("Unknown OS")
     release = re.match(r"\d+(?:\.\d+){0,3}", platform.release())
     lines = [
-        f"VPN Access {VERSION} · support report",
-        "Checked " + when.strftime("%Y-%m-%d %H:%M UTC"),
-        "Controller · "
+        tr("VPN Access {0} · support report").format(VERSION),
+        tr("Checked ") + when.strftime("%Y-%m-%d %H:%M UTC"),
+        tr("Controller · ")
         + ("macOS (Darwin)" if os_name == "Darwin" else os_name)
         + (" " + release[0] if release else ""),
     ]
     for name, version in safe_versions(versions).items():
-        lines.append(name + " · " + version)
+        lines.append(tr(name) + " · " + version)
     if code:
-        lines.append("Check · " + ISSUES.get(code, ISSUES["unknown"])[0])
+        lines.append(tr("Check · ") + issue_text(code)[0])
     for row in rows:
         if row.get("name") not in ("Xray", "AmneziaWG"):
             continue
 
         def status(value):
-            return "observed" if value is True else "failed" if value is False else "untested"
+            return tr("observed" if value is True else "failed" if value is False else "untested")
 
         seen = row.get("seen", {})
         lines += [
-            row["name"] + " · " + ISSUES.get(row.get("code"), ISSUES["unknown"])[0],
-            f"  Entry A · {status(seen.get('A'))}  |  IPv6 at B · {status(seen.get('B'))}",
-            "  HTTPS and exits · " + status(row.get("https")),
+            row["name"] + " · " + issue_text(row.get("code"))[0],
+            tr("  Entry A · {0}  |  IPv6 at B · {1}").format(
+                status(seen.get("A")), status(seen.get("B"))
+            ),
+            tr("  HTTPS and exits · ") + status(row.get("https")),
         ]
         if row.get("active") is True:
-            lines.append("  Used the active AmneziaVPN interface on macOS.")
+            lines.append(tr("  Used the active AmneziaVPN interface on macOS."))
     return "\n".join(lines)

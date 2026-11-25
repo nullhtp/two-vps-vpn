@@ -8,6 +8,8 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from i18n import tr
+
 
 @dataclass(frozen=True)
 class Mouse:
@@ -126,9 +128,9 @@ def read_key():
                     overflow = True
                 if tail == end:
                     if overflow:
-                        raise ValueError("The pasted text exceeds 64 KB.")
+                        raise ValueError(tr("The pasted text exceeds 64 KB."))
                     return Paste(data[: -len(end)].decode("utf-8", "replace"))
-            raise ValueError("Incomplete paste. Paste the text again.")
+            raise ValueError(tr("Incomplete paste. Paste the text again."))
         return escape_event(sequence)
     decoder = codecs.getincrementaldecoder(sys.stdin.encoding or "utf-8")(errors="replace")
     key = decoder.decode(first)

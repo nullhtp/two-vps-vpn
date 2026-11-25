@@ -8,6 +8,7 @@ import struct
 import zlib
 
 from guest_node import OPTIONS
+from i18n import current, tr
 from profiles import private
 from runtime_deps import library
 
@@ -73,22 +74,25 @@ def create(root, profile):
     private(folder / "Access.vpn", "vpn://" + url64(data))
     codes = chunks(data)
     pages = []
+    alt = html.escape(tr('AmneziaVPN access code'))
     for n, payload in enumerate(codes, 1):
         uri = segno.make(payload, error="L", micro=False, boost_error=False).png_data_uri(
             scale=7, border=4
         )
         pages.append(
-            f'<figure><img src="{uri}" alt="AmneziaVPN access code"><figcaption>{n} / {len(codes)}</figcaption></figure>'
+            f'<figure><img src="{uri}" alt="{alt}"><figcaption>{n} / {len(codes)}</figcaption></figure>'
         )
     path = folder / "Scan.html"
     title = html.escape(profile.name)
+    page_title = html.escape(tr("Connect {0}").format(profile.name))
+    instruction = html.escape(tr('In AmneziaVPN, tap + and scan each code on this page.'))
     private(
         path,
-        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<!doctype html><html lang="{current()}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; style-src &#39;unsafe-inline&#39;">'
-        f"<title>Connect {title}</title><style>body{{font:18px system-ui;text-align:center;margin:2rem auto;max-width:44rem}}"
+        f"<title>{page_title}</title><style>body{{font:18px system-ui;text-align:center;margin:2rem auto;max-width:44rem}}"
         "img{max-width:100%;height:auto;image-rendering:pixelated}figure{margin:1rem 0 2rem}</style>"
-        f"<h1>{title}</h1><p>In AmneziaVPN, tap + and scan each code on this page.</p>"
+        f"<h1>{title}</h1><p>{instruction}</p>"
         + "".join(pages)
         + "</html>",
     )

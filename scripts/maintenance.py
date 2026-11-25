@@ -4,6 +4,7 @@ import secrets
 from datetime import datetime
 
 from assets import ROOT
+from i18n import tr
 
 
 def deployment(role, layout, pair, plan, info_a, info_b):
@@ -23,27 +24,35 @@ def alerts(hosts, deps, operation, webhook=""):
             r = host.rpc("alerts-status", dep, [script])
             check = (
                 (
-                    ("healthy" if r["healthy"] else "needs attention")
-                    + " at "
+                    (tr("healthy") if r["healthy"] else tr("needs attention"))
+                    + tr(" at ")
                     + str(datetime.fromtimestamp(r["checked"]).astimezone())
                 )
                 if r["checked"]
-                else "awaiting first check"
+                else tr("awaiting first check")
             )
             lines.append(
-                f"{host.role} · {'Enabled' if r['enabled'] else 'Off'} · {check}"
-                + (" · webhook" if r["webhook"] else " · server log")
+                f"{host.role} · {tr('Enabled' if r['enabled'] else 'Off')} · {check}"
+                + (tr(" · webhook") if r["webhook"] else tr(" · server log"))
             )
             if r["pending"]:
-                lines.append(f"  {r['pending']} notifications awaiting delivery")
+                lines.append(tr("  {0} notifications awaiting delivery").format(r['pending']))
             for event in r["history"][-5:]:
                 lines.append(
-                    f"  {datetime.fromtimestamp(event['at']).astimezone():%m-%d %H:%M}  {event['event']} · {event['check']}"
-                    + (f" · {event['duration_seconds']}s" if event["event"] == "recovery" else "")
+                    tr("  {0:%m-%d %H:%M}  {1} · {2}").format(
+                        datetime.fromtimestamp(event["at"]).astimezone(),
+                        event["event"],
+                        event["check"],
+                    )
+                    + (
+                        tr(" · {0}s").format(event["duration_seconds"])
+                        if event["event"] == "recovery"
+                        else ""
+                    )
                 )
         return "\n".join(lines)
     if operation not in ("enable", "disable"):
-        raise ValueError("Unknown alert operation.")
+        raise ValueError(tr("Unknown alert operation."))
     options = {"id": secrets.token_hex(12), "webhook": webhook}
     touched = []
     try:
@@ -55,9 +64,9 @@ def alerts(hosts, deps, operation, webhook=""):
             try:
                 h.rpc("alerts-undo", dep, [script], {"id": options["id"]})
             except Exception:
-                print(f"Check Alerts on {h.role}; its settings could not be confirmed.", flush=True)
+                print(tr("Check Alerts on {0}; its settings could not be confirmed.").format(h.role), flush=True)
         raise
-    return "Alerts " + ("enabled" if operation == "enable" else "disabled") + " on A and B."
+    return tr("Alerts ") + tr("enabled" if operation == "enable" else "disabled") + tr(" on A and B.")
 
 
 def version_tuple(value):
@@ -92,25 +101,25 @@ def updates_plan(hosts, deps, bins):
 def update_text(plan, hashes=False):
     lines = []
     for role, info in plan.items():
-        lines.append(f"Server {role}")
+        lines.append(tr("Server {0}").format(role))
         units = set()
         for key, row in info["files"].items():
             suffix = (
-                " · update"
+                tr(" · update")
                 if row["change"]
-                else (" · identify manually" if row["version"] == "unknown" else " · keep")
+                else (tr(" · identify manually") if row["version"] == "unknown" else tr(" · keep"))
             )
             lines.append(f"  {key}   {row['version']} → {row['target']}{suffix}")
             if hashes:
                 lines += [
-                    "  Installed SHA-256: " + row["hash"],
-                    "  Candidate SHA-256: " + row["target_hash"],
+                    tr("  Installed SHA-256: ") + row["hash"],
+                    tr("  Candidate SHA-256: ") + row["target_hash"],
                 ]
             if row["change"]:
                 units.update(row["services"])
-        lines.append("  Restart: " + (", ".join(sorted(units)) or "none"))
+        lines.append(tr("  Restart: ") + (", ".join(sorted(units)) or tr("none")))
         if info["pending"]:
-            lines.append("  Unconfirmed update. Restore it before starting another.")
+            lines.append(tr("  Unconfirmed update. Restore it before starting another."))
     return "\n".join(lines)
 
 
@@ -121,16 +130,16 @@ def update_pair(hosts, deps, plan, bins, verify, operation):
         previous = {data["last"] for data in plan.values() if data["last"]}
         ids = pending or previous
         if len(ids) != 1:
-            raise ValueError("No single common update is available to restore.")
+            raise ValueError(tr("No single common update is available to restore."))
         txid = next(iter(ids))
         for h, dep in zip(hosts, deps):
             h.rpc("update-restore", dep, [script], {"id": txid})
         verify()
-        return "Previous executables restored. Both profiles passed the HTTPS exit checks."
+        return tr("Previous executables restored. Both profiles passed the HTTPS exit checks.")
     if any(v["pending"] for v in plan.values()):
-        raise ValueError("Restore the pending update first.")
+        raise ValueError(tr("Restore the pending update first."))
     if not any(r["change"] for v in plan.values() for r in v["files"].values()):
-        return "No newer pinned versions are available."
+        return tr("No newer pinned versions are available.")
     verify()
     txid = secrets.token_hex(12)
     touched = []
@@ -158,14 +167,16 @@ def update_pair(hosts, deps, plan, bins, verify, operation):
                 failures.append(f"{host.role}: {err}")
         if failures:
             raise RuntimeError(
-                "Rollback needs attention. An armed server retries at its deadline. "
+                tr("Rollback needs attention. An armed server retries at its deadline. ")
                 + " ".join(failures)
             ) from exc
         try:
             verify()
         except (OSError, RuntimeError, ValueError) as after:
             raise RuntimeError(
-                f"Previous software restored. Its connection check failed: {after}"
+                tr("Previous software restored. Its connection check failed: {0}").format(after)
             ) from exc
-        raise RuntimeError(f"Update failed. Previous software restored and tested. {exc}") from exc
-    return "Update installed. Both profiles passed HTTPS through A and B; the previous software is available to restore."
+        raise RuntimeError(
+            tr("Update failed. Previous software restored and tested. {0}").format(exc)
+        ) from exc
+    return tr("Update installed. Both profiles passed HTTPS through A and B; the previous software is available to restore.")

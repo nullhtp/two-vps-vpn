@@ -2,17 +2,18 @@
 
 import base64
 import errno
-import stat
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from pathlib import Path, PurePosixPath
 
 from controller import local_lock, make_private_subdir, prepare_state
 from guest_node import label
+from i18n import tr
 from runtime_deps import library
 
 MAGIC = b"TVPN-BACKUP\x01"
@@ -61,7 +62,7 @@ def allowed(name):
 
 def safe_path(root, name):
     if not allowed(name):
-        raise ValueError("Unrecognized file in backup.")
+        raise ValueError(tr("Unrecognized file in backup."))
     current = root
     parts = list(PurePosixPath(name).parts)
     if (
@@ -78,7 +79,7 @@ def safe_path(root, name):
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
-            raise ValueError("A backup path contains a link.")
+            raise ValueError(tr("A backup path contains a link."))
     return current
 
 
@@ -90,11 +91,11 @@ def host_data(data):
         and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@:\[\]-]*", fields[k])
         for k in ("a", "b")
     ):
-        raise ValueError("Invalid saved SSH hosts.")
+        raise ValueError(tr("Invalid saved SSH hosts."))
     for role in ("a_port", "b_port"):
         port = fields.get(role)
         if port is not None and (type(port) is not int or not 1 <= port <= 65535):
-            raise ValueError("Invalid saved SSH port.")
+            raise ValueError(tr("Invalid saved SSH port."))
     return json.dumps(
         {k: v for k, v in fields.items() if k in allowed_keys}, sort_keys=True
     ).encode()
@@ -120,23 +121,23 @@ def backup_data(name, data):
 
         record = json.loads(data)
         if not re.fullmatch(r"[0-9a-f]{18}", record.get("pair", "")):
-            raise ValueError("Invalid direct entry identity.")
+            raise ValueError(tr("Invalid direct entry identity."))
         out = {"pair": record["pair"], "primary": record.get("primary", True)}
         if type(out["primary"]) is not bool:
-            raise ValueError("Invalid profile selection.")
+            raise ValueError(tr("Invalid profile selection."))
         for key in ("a4", "a6", "b4", "b6"):
             addr = ip_address(record[key])
             if addr.version != int(key[1]):
-                raise ValueError("Invalid direct entry address.")
+                raise ValueError(tr("Invalid direct entry address."))
             out[key] = str(addr)
         for key in ("site", "usertcp", "userudp"):
             port = record.get(key)
             if type(port) is not int or not 1 <= port <= 65535:
-                raise ValueError("Invalid direct entry port.")
+                raise ValueError(tr("Invalid direct entry port."))
             out[key] = port
         sni = record.get("sni", "")
         if not isinstance(sni, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", sni):
-            raise ValueError("Invalid direct entry server name.")
+            raise ValueError(tr("Invalid direct entry server name."))
         out["sni"] = sni
         return json.dumps(out, sort_keys=True).encode()
     return data
@@ -184,21 +185,21 @@ def gather(root, extra):
         extra = Path(extra).expanduser()
         selected = [x for x in sorted(OWNER) if (extra / x).is_file()]
         if not selected:
-            raise ValueError("The selected folder contains no owner profiles.")
+            raise ValueError(tr("The selected folder contains no owner profiles."))
         for item in selected:
             name = "owner-profiles/" + item
             path = extra / item
             if path.is_symlink() or (
                 name in files and path.read_bytes() != files[name].read_bytes()
             ):
-                raise ValueError("Conflicting or linked owner profile.")
+                raise ValueError(tr("Conflicting or linked owner profile."))
             files[name] = path
     if (
         not files
         or len(files) > 10000
         or sum(p.stat().st_size for p in files.values()) > LIMIT // 2
     ):
-        raise ValueError("The VPN state is empty or too large for this backup format.")
+        raise ValueError(tr("The VPN state is empty or too large for this backup format."))
     result = {}
     for name, path in files.items():
         data = path.read_bytes()
@@ -210,7 +211,7 @@ def gather(root, extra):
 
 def export_backup(root, path, password, extra=None):
     if len(password) < 10:
-        raise ValueError("Use a backup password of at least 10 characters.")
+        raise ValueError(tr("Use a backup password of at least 10 characters."))
     prepare_state(root)
     with local_lock(root / ".lock"):
         finish_restore(root)
@@ -253,19 +254,19 @@ def finish_restore(root):
     if not transaction.exists():
         return
     if transaction.is_symlink():
-        raise ValueError("Invalid restore transaction.")
+        raise ValueError(tr("Invalid restore transaction."))
     manifest = json.loads((transaction / "manifest").read_text(encoding="utf-8"))
     for name, digest in manifest.items():
         target = safe_path(root, name)
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
-            raise ValueError("Invalid restore staging data.")
+            raise ValueError(tr("Invalid restore staging data."))
         data = (transaction / digest).read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError("Restore staging is damaged.")
+            raise ValueError(tr("Restore staging is damaged."))
         if target.exists() and target.read_bytes() != data:
             if backup_data(name,target.read_bytes()) != data:
                 raise ValueError(
-                    f"Existing file differs: {name}. Restore to an empty state folder."
+                    tr("Existing file differs: {0}. Restore to an empty state folder.").format(name)
                 )
     for name, digest in manifest.items():
         target = safe_path(root, name)
@@ -282,11 +283,11 @@ def restore_backup(root, path, password):
 
     path = Path(path).expanduser()
     if path.stat().st_size > LIMIT:
-        raise ValueError("This file exceeds the maximum backup size.")
+        raise ValueError(tr("This file exceeds the maximum backup size."))
     data = path.read_bytes()
     size = len(MAGIC) + 28
     if not data.startswith(MAGIC) or len(data) < size + 16:
-        raise ValueError("Choose a VPN Access encrypted backup.")
+        raise ValueError(tr("Choose a VPN Access encrypted backup."))
     prepare_state(root)
     with local_lock(root / ".lock"):
         finish_restore(root)
@@ -294,10 +295,10 @@ def restore_backup(root, path, password):
         try:
             plaintext = aes.decrypt_and_verify(data[size:-16], data[-16:])
         except ValueError:
-            raise ValueError("Incorrect password or damaged backup.") from None
+            raise ValueError(tr("Incorrect password or damaged backup.")) from None
         files = json.loads(plaintext)
         if not isinstance(files, dict) or not 0 < len(files) <= 10000:
-            raise ValueError("Invalid backup file list.")
+            raise ValueError(tr("Invalid backup file list."))
         with tempfile.TemporaryDirectory(dir=root) as temp:
             stage = Path(temp) / "new"
             make_private_subdir(stage)
@@ -306,18 +307,18 @@ def restore_backup(root, path, password):
                 target = safe_path(root, name)
                 canonical = target.relative_to(root).as_posix().casefold()
                 if canonical in names:
-                    raise ValueError("Two backup paths have the same name.")
+                    raise ValueError(tr("Two backup paths have the same name."))
                 names.add(canonical)
                 try:
                     raw = base64.b64decode(encoded, validate=True)
                 except (ValueError, TypeError, Base64Error):
-                    raise ValueError("Invalid backup content.") from None
+                    raise ValueError(tr("Invalid backup content.")) from None
                 raw = backup_data(name,raw)
                 if target.exists():
                     stored = target.read_bytes()
                     if backup_data(name,stored) != raw:
                         raise ValueError(
-                            f"Existing file differs: {name}. Restore to an empty state folder."
+                            tr("Existing file differs: {0}. Restore to an empty state folder.").format(name)
                         )
                 digest = hashlib.sha256(raw).hexdigest()
                 part = stage / digest

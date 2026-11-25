@@ -1,8 +1,6 @@
 """Keep one native OpenSSH login per VPS, including accounts that use a sudo password."""
 
 import base64
-from collections import deque
-from contextlib import contextmanager
 import getpass
 import json
 import os
@@ -13,9 +11,12 @@ import subprocess
 import sys
 import threading
 import warnings
+from collections import deque
+from contextlib import contextmanager
 
-from transport import Host, ROOT, network_failure
+from i18n import tr
 from ssh_channel import ADMIN_PROMPT, RUN_SOURCE
+from transport import ROOT, Host, network_failure
 
 
 def start_command():
@@ -36,9 +37,9 @@ class LoginSession(Host):
     def _start(self):
         if not shutil.which("ssh"):
             raise ValueError(
-                "Install OpenSSH Client on this computer, then reopen setup. In Windows, look under Optional features."
+                tr("Install OpenSSH Client on this computer, then reopen setup. In Windows, look under Optional features.")
             )
-        print(f"Connecting to server {self.role} ({self.name})…", flush=True)
+        print(tr("Connecting to server {0} ({1})…").format(self.role, self.name), flush=True)
         self.errors.clear()
         proc = subprocess.Popen(
             [*self.ssh, self.name, start_command()],
@@ -81,17 +82,17 @@ class LoginSession(Host):
                 return False
             if self.batch or supplied:
                 raise ValueError(
-                    f"Server {self.role} needs a valid administrator password. Run the menu and check the login with your provider."
+                    tr("Server {0} needs a valid administrator password. Run the menu and check the login with your provider.").format(self.role)
                 )
             with warnings.catch_warnings():
                 warnings.simplefilter("error", getpass.GetPassWarning)
                 try:
                     password = getpass.getpass(
-                        f"Administrator password for {self.name} (usually the login password): "
+                        tr("Administrator password for {0} (usually the login password): ").format(self.name)
                     )
                 except getpass.GetPassWarning:
                     raise ValueError(
-                        "Open the menu in a local terminal that can hide your password."
+                        tr("Open the menu in a local terminal that can hide your password.")
                     ) from None
             try:
                 proc.stdin.write(password.encode("utf-8") + b"\n")
@@ -117,23 +118,25 @@ class LoginSession(Host):
             message = "\n".join(self.errors).encode()
         if b"host key" in message.lower() or b"host identification has changed" in message.lower():
             hint = (
-                "Verify this server's SSH fingerprint in your provider's panel before continuing."
+                tr("Verify this server's SSH fingerprint in your provider's panel before continuing.")
             )
         elif network_failure(message):
             hint = (
-                "Check the IP and port in the provider's panel and make sure the server is online."
+                tr("Check the IP and port in the provider's panel and make sure the server is online.")
             )
         elif b"permission denied (publickey)" in message.lower():
-            hint = "This server only accepts SSH keys. Ask the provider how to enable password login for this account, or use its existing SSH key."
+            hint = tr("This server only accepts SSH keys. Ask the provider how to enable password login for this account, or use its existing SSH key.")
         elif b"expired" in message.lower():
             hint = (
-                "Use the provider's web console to change the expired password, then reopen setup."
+                tr("Use the provider's web console to change the expired password, then reopen setup.")
             )
         elif b"python3" in message.lower() and b"not found" in message.lower():
-            hint = "Ask your provider to install Python 3 on this server, then reopen setup."
+            hint = tr("Ask your provider to install Python 3 on this server, then reopen setup.")
         else:
-            hint = "Check the login and password. The account needs administrator access (root or sudo) on Ubuntu."
-        raise RuntimeError(f"Could not sign in to server {self.role}. {hint}")
+            hint = tr(
+                "Check the login and password. The account needs administrator access (root or sudo) on Ubuntu."
+            )
+        raise RuntimeError(tr("Could not sign in to server {0}. {1}").format(self.role, hint))
 
     def request(self, task, args=(), payload=b""):
         self.connect()
@@ -155,7 +158,7 @@ class LoginSession(Host):
         except (EOFError, OSError, ValueError) as exc:
             self._close_process()
             raise RuntimeError(
-                f"Lost the connection to server {self.role}. Check the network, then reopen setup to continue."
+                tr("Lost the connection to server {0}. Check the network, then reopen setup to continue.").format(self.role)
             ) from exc
         except KeyboardInterrupt:
             # A partial request or unread reply cannot be reused for cleanup or another mutation.
@@ -164,7 +167,7 @@ class LoginSession(Host):
         if code:
             detail = "\n".join(list(self.errors)[-3:])
             raise RuntimeError(
-                f"Server {self.role} could not finish this step (exit {code})."
+                tr("Server {0} could not finish this step (exit {1}).").format(self.role, code)
                 + ("\n" + detail if detail else "")
             )
         return out
@@ -181,7 +184,7 @@ class LoginSession(Host):
         args = self.ingress_args(plan, protocol)
         try:
             if self.request("watch", args, (ROOT / "scripts/ingress.py").read_bytes()) != b"READY":
-                raise RuntimeError(f"Server {self.role} could not start the packet check.")
+                raise RuntimeError(tr("Server {0} could not start the packet check.").format(self.role))
             try:
                 yield
             finally:
@@ -190,11 +193,11 @@ class LoginSession(Host):
                     observation[self.role] = matched
                 elif not matched:
                     raise RuntimeError(
-                        f"Server {self.role} did not receive {protocol.upper()} on the VPN port."
+                        tr("Server {0} did not receive {1} on the VPN port.").format(self.role, protocol.upper())
                     )
                 else:
                     print(
-                        f"Server {self.role} received {protocol.upper()} from {args[0]} over IPv6.",
+                        tr("Server {0} received {1} from {2} over IPv6.").format(self.role, protocol.upper(), args[0]),
                         flush=True,
                     )
         finally:

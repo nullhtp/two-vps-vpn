@@ -1,7 +1,3 @@
-VPN Access v1.3.0 adds an optional direct Russian exit on server A.
+**Русский интерфейс.** Нажмите **L** в главном меню, выберите **Русский** или **English**. Выбор сохраняется на этом компьютере. Поиск находит команды на обоих языках, в том числе «выдать доступ» и «резервная копия». [Краткая инструкция со скриншотами и схемой](https://github.com/nullhtp/two-vps-vpn/blob/main/README.md)
 
-- Choose **Backup and maintenance → Routing profiles** to install the additional entry or switch profile groups.
-- The VPN terminates on A. Russian IP destinations leave A directly. Other destinations use a separate encrypted AmneziaWG link to B over IPv6.
-- Import the new owner or guest profile once. Previously issued profiles retain their original ports, keys and routing.
-- Owner connections, guest sharing, device lists, batch issuance and website routing use the selected group. The original group remains available from the same menu.
-- From the command line, use **vpn direct install**, **vpn direct check**, or **vpn direct rollback**. The existing updater can install this release on macOS, Windows and Linux.
+**Russian and English.** Press **L** on the home screen to change the language. Your choice is saved on this computer. Search accepts action names in both languages. [English quick start with screenshots and a routing diagram](https://github.com/nullhtp/two-vps-vpn/blob/main/README.en.md)

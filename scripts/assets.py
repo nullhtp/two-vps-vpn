@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import platform
 import shutil
 import subprocess
@@ -11,8 +10,10 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from pathlib import Path
 
 from controller import local_lock
+from i18n import tr
 
 ROOT = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
 VERSIONS = json.loads((ROOT / "versions.json").read_text())
@@ -52,7 +53,7 @@ def download(path, url, expected):
         check=True,
     )
     if digest(path) != expected:
-        raise RuntimeError("The download failed its integrity check. Download again: " + path.name)
+        raise RuntimeError(tr("The download failed its integrity check. Download again: ") + path.name)
 
 
 def zip_binary(temp, url, expected, member, out):
@@ -72,14 +73,14 @@ def go_sdk(temp, target_os, arch):
         with zipfile.ZipFile(archive) as package:
             for member in package.namelist():
                 if not member.startswith("go/") or ".." in Path(member).parts or "\\" in member:
-                    raise ValueError("Unexpected path in the Go archive.")
+                    raise ValueError(tr("Unexpected path in the Go archive."))
             package.extractall(temp)
         return temp / "go/bin/go.exe"
     with tarfile.open(archive) as package:
         for item in package:
             path = Path(item.name)
             if path.is_absolute() or not path.parts or path.parts[0] != "go" or ".." in path.parts:
-                raise ValueError("Unexpected path in the Go archive.")
+                raise ValueError(tr("Unexpected path in the Go archive."))
             dest = temp / path
             if item.isdir():
                 dest.mkdir(parents=True, exist_ok=True)
@@ -89,7 +90,7 @@ def go_sdk(temp, target_os, arch):
                     shutil.copyfileobj(src, out)
                 dest.chmod(item.mode & 0o755)
             else:
-                raise ValueError("Unexpected file type in the Go archive.")
+                raise ValueError(tr("Unexpected file type in the Go archive."))
     return temp / "go/bin/go"
 
 
@@ -99,7 +100,7 @@ def ensure(cache):
     )
     system = platform.system().lower()
     if system not in ("darwin", "linux", "windows") or machine is None:
-        raise RuntimeError("Use a 64-bit Mac, Windows or Linux computer (Intel/AMD or ARM).")
+        raise RuntimeError(tr("Use a 64-bit Mac, Windows or Linux computer (Intel/AMD or ARM)."))
     fingerprint = hashlib.sha256((system + machine).encode())
     for src in [
         ROOT / "versions.json",
@@ -133,9 +134,9 @@ def ensure(cache):
                     return folder
             except (ValueError, OSError):
                 pass
-            print("Refreshing the local software cache after an integrity check.", flush=True)
+            print(tr("Refreshing the local software cache after an integrity check."), flush=True)
         print(
-            "Downloading verified software and preparing the VPN. The first run takes a few minutes.",
+            tr("Downloading verified software and preparing the VPN. The first run takes a few minutes."),
             flush=True,
         )
         with tempfile.TemporaryDirectory(dir=cache) as scratch:

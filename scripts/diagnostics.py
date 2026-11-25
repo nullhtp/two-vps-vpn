@@ -7,7 +7,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from controller import make_private_subdir
-from issues import ISSUES, CheckIssue, cause
+from i18n import tr
+from issues import CheckIssue, cause, issue_text
 from profiles import active_amnezia, active_mac, amnezia, mac_uplink, private, xray
 
 ERRORS = (
@@ -58,21 +59,21 @@ def remember_folder(root, pair, folder, plan):
             verify_endpoint(folder, plan, protocol)
             found = True
     if not found:
-        raise ValueError("No owner profiles were found in that folder.")
+        raise ValueError(tr("No owner profiles were found in that folder."))
     make_private_subdir(root / pair)
     private(root / pair / "owner-location.json", json.dumps(str(folder)))
 
 
 def explain(seen, success):
     if seen.get("A") is False:
-        return "No packet reached A. Check the profile endpoint, your network and A's inbound firewall."
+        return tr("No packet reached A. Check the profile endpoint, your network and A's inbound firewall.")
     if seen.get("B") is False:
-        return "B saw no forwarded packet. Check the relay on A and the IPv6 firewalls between A and B."
+        return tr("B saw no forwarded packet. Check the relay on A and the IPv6 firewalls between A and B.")
     if not success:
         return (
-            "Check the device credentials, DNS and B's exit routing. Try the other tested profile."
+            tr("Check the device credentials, DNS and B's exit routing. Try the other tested profile.")
         )
-    return "The profile authenticated and both HTTPS exit addresses matched."
+    return tr("The profile authenticated and both HTTPS exit addresses matched.")
 
 
 def diagnose(hosts, p, folder, bins, targets, active=None):
@@ -90,11 +91,11 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
                     "ok": False,
                     "seen": seen,
                     "code": "profile",
-                    "detail": " · ".join(ISSUES["profile"]),
+                    "detail": " · ".join(issue_text("profile")),
                 }
             )
             continue
-        print(f"Testing {name} via A…", flush=True)
+        print(tr("Testing {0} via A…").format(name), flush=True)
         try:
             verify_endpoint(folder, p, protocol)
             with (
@@ -122,9 +123,9 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
             elif set(seen) != {"A", "B"}:
                 code = "observer"
         code = code or "unknown"
-        reason = " · ".join(ISSUES[code])
+        reason = " · ".join(issue_text(code))
         if active and protocol == "udp":
-            reason += " Tested through the active AmneziaVPN interface."
+            reason += tr(" Tested through the active AmneziaVPN interface.")
         results.append(
             {
                 "name": name,
@@ -142,15 +143,17 @@ def diagnose(hosts, p, folder, bins, targets, active=None):
 
 def report(rows):
     def mark(value):
-        return {True: "yes", False: "no", None: "untested"}[value]
+        return tr({True: "yes", False: "no", None: "untested"}[value])
 
     lines = []
     for row in rows:
         seen = row["seen"]
         lines.extend(
             [
-                row["name"] + (" · Working" if row["ok"] else " · Needs attention"),
-                f"  Traffic at A: {mark(seen.get('A'))}  |  IPv6 at B: {mark(seen.get('B'))}  |  HTTPS and exits: {mark(row.get('https'))}",
+                row["name"] + (tr(" · Working") if row["ok"] else tr(" · Needs attention")),
+                tr("  Traffic at A: {0}  |  IPv6 at B: {1}  |  HTTPS and exits: {2}").format(
+                    mark(seen.get("A")), mark(seen.get("B")), mark(row.get("https"))
+                ),
                 "  " + row["detail"],
             ]
         )

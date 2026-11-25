@@ -1,10 +1,8 @@
 """OpenSSH transport. Keep binary bundles and their credentials off the command line."""
 
 import io
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import re
 import select
 import shlex
@@ -14,7 +12,10 @@ import sys
 import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
+from i18n import tr
 from ssh_channel import DEPLOY
 
 ROOT = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
@@ -38,7 +39,7 @@ def network_failure(message):
 class Host:
     def __init__(self, role, name, port, config, sock, batch):
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./@:\[\]-]*", name) or "/" in name:
-            raise ValueError("Enter an SSH alias or user@host address.")
+            raise ValueError(tr("Enter an SSH alias or user@host address."))
         self.role, self.name = role, name
         self.jump_via = None
         self.port = port
@@ -150,7 +151,7 @@ class Host:
                 not select.select([proc.stdout], [], [], 15)[0]
                 or proc.stdout.readline().strip() != b"READY"
             ):
-                raise RuntimeError(f"Server {self.role} could not start its packet check.")
+                raise RuntimeError(tr("Server {0} could not start its packet check.").format(self.role))
             try:
                 yield
             finally:
@@ -162,11 +163,11 @@ class Host:
                     observation[self.role] = matched
                 elif not matched:
                     raise RuntimeError(
-                        f"Server {self.role} did not receive {protocol.upper()} on the VPN port."
+                        tr("Server {0} did not receive {1} on the VPN port.").format(self.role, protocol.upper())
                     )
                 else:
                     print(
-                        f"Server {self.role} received {protocol.upper()} from {args[0]} on {args[1]}.",
+                        tr("Server {0} received {1} from {2} on {3}.").format(self.role, protocol.upper(), args[0], args[1]),
                         flush=True,
                     )
         finally:

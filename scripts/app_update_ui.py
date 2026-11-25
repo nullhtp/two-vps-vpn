@@ -7,26 +7,27 @@ from app_release import REPO, AccessRequired, GitHub, credential, version_number
 from app_update import AppUpdates, base_version
 from app_version import VERSION
 from controller import prepare_state
+from i18n import tr
 from terminal_ui import read_report
 
 
 def authentication(screen):
-    actions = ["Use a read-only token"]
+    actions = [tr("Use a read-only token")]
     if shutil.which("gh"):
-        actions.insert(0, "Sign in with GitHub in my browser")
+        actions.insert(0, tr("Sign in with GitHub in my browser"))
     choice = screen.choose(
-        "Sign in to the private release",
-        actions + ["Back"],
-        "Use an account with access to "
+        tr("Sign in to the private release"),
+        actions + [tr("Back")],
+        tr("Use an account with access to ")
         + REPO
-        + ". For a fine-grained token, select this repository and Contents: read.",
+        + tr(". For a fine-grained token, select this repository and Contents: read."),
     )
     if choice is None or choice >= len(actions):
         return None
-    if actions[choice].startswith("Use"):
+    if actions[choice] == tr("Use a read-only token"):
         return (
             screen.ask(
-                "GitHub token", secret=True, description="Use a read-only token for this session."
+                tr("GitHub token"), secret=True, description=tr("Use a read-only token for this session.")
             )
             or ""
         ).strip()
@@ -42,44 +43,46 @@ def app_updates(screen, root):
     while True:
         state = manager.state()
         selected = state["active"]["version"] if state["active"] else manager.base
-        detail = f"Running · {VERSION}   Computer · {manager.label}"
+        detail = tr("Running · {0}   Computer · {1}").format(VERSION, manager.label)
         if selected != VERSION:
-            detail += f"\nReady for next launch · {selected}"
-        actions = ["Check for updates"]
+            detail += tr("\nReady for next launch · {0}").format(selected)
+        actions = [tr("Check for updates")]
         if "previous" in state:
             previous = state["previous"]
             previous = previous["version"] if previous else manager.base
-            actions.append("Restore " + previous)
-        actions.append("Back")
-        choice = screen.choose("Update VPN Access", actions, detail, section="This computer")
+            actions.append(tr("Restore ") + previous)
+        actions.append(tr("Back"))
+        choice = screen.choose(tr("Update VPN Access"), actions, detail, section=tr("This computer"))
         if choice is None or choice == len(actions) - 1:
             return
         if choice == 1:
             if (
                 screen.choose(
-                    "Restore previous VPN Access?",
-                    ["Keep current version", actions[choice]],
-                    "The previous version will open the next time you start your usual launcher.",
+                    tr("Restore previous VPN Access?"),
+                    [tr("Keep current version"), actions[choice]],
+                    tr(
+                        "The previous version will open the next time you start your usual launcher."
+                    ),
                 )
                 == 1
             ):
                 prepare_state(root)
                 restored = manager.rollback(state)
                 screen.choose(
-                    "Previous version selected",
-                    ["Back"],
-                    f"Close VPN Access and reopen it to run {restored}.",
+                    tr("Previous version selected"),
+                    [tr("Back")],
+                    tr("Close VPN Access and reopen it to run {0}.").format(restored),
                 )
             continue
         if selected != VERSION:
             screen.choose(
-                "An update is ready",
-                ["Back"],
-                "Close VPN Access and reopen your usual launcher to run " + selected + ".",
+                tr("An update is ready"),
+                [tr("Back")],
+                tr("Close VPN Access and reopen your usual launcher to run ") + selected + ".",
             )
             continue
-        screen.heading("Checking for a stable release", "This computer")
-        screen.note("Checking GitHub for " + manager.label + "…")
+        screen.heading(tr("Checking for a stable release"), tr("This computer"))
+        screen.note(tr("Checking GitHub for ") + manager.label + "…")
         try:
             token = token or credential()
             while True:
@@ -95,27 +98,31 @@ def app_updates(screen, root):
                 continue
             if version_number(release.version) <= version_number(VERSION):
                 screen.choose(
-                    "You are up to date",
-                    ["Back"],
-                    f"Running · {VERSION}\nLatest stable release · {release.version}",
+                    tr("You are up to date"),
+                    [tr("Back")],
+                    tr("Running · {0}\nLatest stable release · {1}").format(
+                        VERSION, release.version
+                    ),
                 )
                 continue
             review = (
-                f"Installed · {VERSION}   Available · {release.version}\n{release.filename}\n\n"
+                tr("Installed · {0}   Available · {1}\n{2}\n\n").format(VERSION, release.version, release.filename)
                 + release.notes
             )
             if read_report(
-                screen, "Review app update", review, confirm="Install " + release.version
+                screen, tr("Review app update"), review, confirm=tr("Install ") + release.version
             ):
                 prepare_state(root)
-                screen.heading("Downloading and checking the update", "This computer")
+                screen.heading(tr("Downloading and checking the update"), tr("This computer"))
                 manager.apply(github, release)
                 screen.choose(
-                    "Update ready",
-                    ["Back"],
-                    f"Close VPN Access and reopen your usual launcher to run {release.version}. You can restore {VERSION} from this screen.",
+                    tr("Update ready"),
+                    [tr("Back")],
+                    tr(
+                        "Close VPN Access and reopen your usual launcher to run {0}. You can restore {1} from this screen."
+                    ).format(release.version, VERSION),
                 )
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             screen.choose(
-                "App update could not finish", ["Back"], str(exc), section="This computer"
+                tr("App update could not finish"), [tr("Back")], str(exc), section=tr("This computer")
             )

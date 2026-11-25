@@ -2,6 +2,7 @@
 
 from getpass import getpass
 
+from i18n import tr
 from terminal_events import LIMIT, Mouse, Paste
 from terminal_ui import Menu, interactive
 
@@ -24,7 +25,7 @@ def plain_value(screen, title, old, secret, multiple):
                 return value
 
     if multiple:
-        screen.note("Paste the lines. Enter a single dot to finish, or :back to return.")
+        screen.note(tr("Paste the lines. Enter a single dot to finish, or :back to return."))
         lines = []
         while True:
             value = submitted("  > ")
@@ -34,7 +35,7 @@ def plain_value(screen, title, old, secret, multiple):
                 return "\n".join(lines)
             lines.append(value)
             if sum(map(len, lines)) > LIMIT:
-                raise ValueError("Input exceeds 64 KB.")
+                raise ValueError(tr("Input exceeds 64 KB."))
     text = submitted("  " + title + (f" [{old}]" if old and not secret else "") + " > ")
     return None if text == ":back" else text or old
 
@@ -57,6 +58,7 @@ def form(
     on_paste=None,
 ):
     """Edit the caller's draft in place; validation can focus a specific field."""
+    section, submit = tr(section), tr(submit)
     names = list(fields)
     masked = set(names) if secret is True else set(secret or ())
     count = len(names)
@@ -91,7 +93,7 @@ def form(
         for i, name in enumerate(names):
             value = values.get(name, "")
             if name in masked:
-                display = "Text entered" if value else ""
+                display = tr("Text entered") if value else ""
             elif multiline:
                 display = value.splitlines()[-1] if value.splitlines() else ""
             else:
@@ -101,7 +103,7 @@ def form(
                 display = ("…" if start else "") + value[start:caret] + "▏" + value[caret:]
             items.append(fields[name] + "   " + (display or "—"))
         items.extend(action for action, _ in extra)
-        items += [submit, "Back"]
+        items += [submit, tr("Back")]
         if not screen.ansi:
             selected = screen.choose(
                 title,
@@ -126,11 +128,11 @@ def form(
                 continue
             key = "\r"
         else:
-            help_text = "Type to replace the selected value · ←/→ edit"
+            help_text = tr("Type to replace the selected value · ←/→ edit")
             if multiline:
-                help_text = "Paste or type lines · Ctrl+D to apply · Tab for actions · Esc Back"
+                help_text = tr("Paste or type lines · Ctrl+D to apply · Tab for actions · Esc Back")
             desc = "\n".join(part for part in (error, description, help_text) if part)
-            menu = Menu(title, items, desc, section, "", False, "Back", (), {}, "field")
+            menu = Menu(title, items, desc, section, "", False, tr("Back"), (), {}, "field")
             lines, _ = screen.menu_frame(menu, list(range(total)), focus, "", False)
             screen.draw(lines)
             key = screen.key()
@@ -160,7 +162,7 @@ def form(
                     extra[focus - count][1]()
                     error = ""
                 except ValueError as exc:
-                    error = str(exc)
+                    error = tr(str(exc))
                 continue
             if focus < count - 1:
                 move(focus + 1)
@@ -170,7 +172,7 @@ def form(
                     validate()
                 return True
             except FieldError as exc:
-                error = str(exc)
+                error = tr(str(exc))
                 move(names.index(exc.field))
                 continue
         if focus >= count:
@@ -203,7 +205,7 @@ def form(
                             error = ""
                             continue
                     except ValueError as exc:
-                        error = str(exc)
+                        error = tr(str(exc))
                         continue
                 raw = key.value.replace("\r\n", "\n").replace("\r", "\n")
                 raw = "".join(ch for ch in raw if ch.isprintable() or multiline and ch in "\n\t")
@@ -216,7 +218,7 @@ def form(
             if replace:
                 value, caret = "", 0
             if len(value) + len(raw) > LIMIT:
-                error = "Input exceeds 64 KB."
+                error = tr("Input exceeds 64 KB.")
                 continue
             values[field] = value[:caret] + raw + value[caret:]
             caret += len(raw)
@@ -228,12 +230,12 @@ def ask(screen, title, default="", *, secret=False, multiline=False, description
     if form(
         screen,
         title,
-        {"text": "Text" if multiline else "Value"},
+        {"text": tr("Text") if multiline else tr("Value")},
         values,
         secret=secret,
         multiline=multiline,
         description=description,
-        submit="Apply" if multiline else "Continue",
+        submit=tr("Apply") if multiline else tr("Continue"),
     ):
         if not secret:
             screen.drafts.pop(title, None)

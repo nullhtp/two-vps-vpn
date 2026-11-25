@@ -27,6 +27,8 @@ jobs:
           python -B -m unittest discover -s tests -p test_operator.py -v
       - name: Verify guided recovery and the local application updater
         run: python -B -m unittest discover -s tests -p test_guided_recovery.py -v
+      - name: Check English and Russian language selection and search
+        run: python -B -m unittest discover -s tests -p test_language.py -v
       - name: Check desktop workflows on this OS
         run: python -B -m unittest discover -s tests -p test_desktop_workflows.py -v
       - name: Check release publication and recovery

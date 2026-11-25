@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Optional
 
 from controller import open_folder
-from issues import ISSUES, ProviderSettingsError, cause, support_text
+from i18n import tr
+from issues import ProviderSettingsError, cause, issue_text, support_text
 from recovery_ui import preview_copy
 from server_form import edit_servers
 
@@ -34,14 +35,14 @@ class SetupSteps:
     def run(self, number, job, default, detail=""):
         self.checkpoint(number)
         while True:
-            self.screen.heading(STEPS[number - 1], "Server setup", f"{number} of 4")
+            self.screen.heading(tr(STEPS[number - 1]), tr("Server setup"), tr("{0} of 4").format(number))
             if detail:
                 self.screen.note(detail)
             try:
                 return job()
             except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 code = cause(exc, default)
-                reason, action = ISSUES[code]
+                reason, action = issue_text(code)
                 failure = str(exc)
                 provider = isinstance(exc, ProviderSettingsError)
                 message = (
@@ -49,36 +50,36 @@ class SetupSteps:
                     if provider
                     else ""
                 )
-                actions = ["Retry this step"]
+                actions = [tr("Retry this step")]
                 if provider:
-                    actions.append("Copy message for my provider")
-                actions += ["Copy support report", "View step details", "Back"]
+                    actions.append(tr("Copy message for my provider"))
+                actions += [tr("Copy support report"), tr("View step details"), tr("Back")]
                 description = (failure if provider else reason) + "\n" + action
                 while True:
                     choice = self.screen.choose(
-                        STEPS[number - 1] + " needs attention",
+                        tr(STEPS[number - 1]) + tr(" needs attention"),
                         actions,
                         description,
-                        section="Server setup",
-                        step=f"{number} of 4",
+                        section=tr("Server setup"),
+                        step=tr("{0} of 4").format(number),
                     )
-                    if choice is None or actions[choice] == "Back":
+                    if choice is None or actions[choice] == tr("Back"):
                         raise StepStopped(number) from None
                     if choice == 0:
                         break
-                    if actions[choice] == "Copy message for my provider":
-                        preview_copy(self.screen, "Message for hosting support", message)
-                    elif actions[choice] == "View step details":
+                    if actions[choice] == tr("Copy message for my provider"):
+                        preview_copy(self.screen, tr("Message for hosting support"), message)
+                    elif actions[choice] == tr("View step details"):
                         from terminal_ui import read_report
 
-                        read_report(self.screen, "Step details", failure + "\n" + action)
+                        read_report(self.screen, tr("Step details"), failure + "\n" + action)
                     else:
                         preview_copy(
                             self.screen,
-                            "Preview support report",
+                            tr("Preview support report"),
                             support_text([], code)
-                            + f"\nSetup step {number}/4 · "
-                            + STEPS[number - 1],
+                            + tr("\nSetup step {0}/4 · ").format(number)
+                            + tr(STEPS[number - 1]),
                         )
 
 
@@ -108,38 +109,36 @@ class SetupResult:
 
 def firewall_help(p):
     print(
-        f"If your provider has a firewall, ask support to allow these connections:\n"
-        f"  Entry server A ({p['a4']}): incoming IPv4 TCP {p['atcp']} and UDP {p['audp']}.\n"
-        f"  Exit server B ({p['b6']}): incoming IPv6 TCP {p['btcp']} and UDP {p['budp']} from {p['a6']}."
+        tr("If your provider has a firewall, ask support to allow these connections:\n  Entry server A ({0}): incoming IPv4 TCP {1} and UDP {2}.\n  Exit server B ({3}): incoming IPv6 TCP {4} and UDP {5} from {6}.").format(p['a4'], p['atcp'], p['audp'], p['b6'], p['btcp'], p['budp'], p['a6'])
     )
     if p.get("site"):
-        print(f"  Both servers: IPv6 UDP {p['site']} between {p['a6']} and {p['b6']}.")
+        print(tr("  Both servers: IPv6 UDP {0} between {1} and {2}.").format(p['site'], p['a6'], p['b6']))
     print(
-        f"  For direct backup access: incoming IPv4 TCP {p['btcp']} and UDP {p['budp']} on {p['b4']}."
+        tr("  For direct backup access: incoming IPv4 TCP {0} and UDP {1} on {2}.").format(p['btcp'], p['budp'], p['b4'])
     )
 
 
 def review_servers(screen, p, state):
     action, summary = {
-        "new": ("Install my VPN", "Both servers are ready for setup."),
-        "resume": ("Continue setup", "A previous setup can be continued."),
-        "ready": ("Check my VPN and open profiles", "Your VPN is already installed."),
-        "existing": ("Check existing VPN", "A VPN is already installed on this pair."),
+        "new": (tr("Install my VPN"), tr("Both servers are ready for setup.")),
+        "resume": (tr("Continue setup"), tr("A previous setup can be continued.")),
+        "ready": (tr("Check my VPN and open profiles"), tr("Your VPN is already installed.")),
+        "existing": (tr("Check existing VPN"), tr("A VPN is already installed on this pair.")),
     }[state]
     description = (
-        f"{summary}\nA · Device entry and Russian sites → {p['a4']}\nB · Other sites → {p['b4']}"
+        tr("{0}\nA · Device entry and Russian sites → {1}\nB · Other sites → {2}").format(summary, p['a4'], p['b4'])
     )
     if state in ("new", "resume"):
-        description += "\nSetup will install the VPN on both servers and test both connections."
+        description += tr("\nSetup will install the VPN on both servers and test both connections.")
     elif state == "ready":
-        description += "\nDisconnect any other device using this owner profile before testing."
+        description += tr("\nDisconnect any other device using this owner profile before testing.")
     while True:
         selection = screen.choose(
-            "Review your servers",
-            [action, "Edit server details", "Show ports for my provider"],
+            tr("Review your servers"),
+            [action, tr("Edit server details"), tr("Show ports for my provider")],
             description,
-            section="Server setup",
-            step="2 of 4",
+            section=tr("Server setup"),
+            step=tr("2 of 4"),
         )
         if selection != 2:
             return selection
@@ -150,7 +149,7 @@ def review_servers(screen, p, state):
 
         with redirect_stdout(StringIO()) as out:
             firewall_help(p)
-        read_report(screen, "Provider firewall settings", out.getvalue())
+        read_report(screen, tr("Provider firewall settings"), out.getvalue())
 
 
 def setup(screen, perform, saved, draft=None):
@@ -158,11 +157,13 @@ def setup(screen, perform, saved, draft=None):
     if draft:
         saved.update(draft["endpoints"])
         choice = screen.choose(
-            "Continue setup",
-            ["Continue with these servers", "Edit server details", "Back"],
-            f"A · {saved['a']}\nB · {saved['b']}\nLast step · {STEPS[draft['step'] - 1]}."
-            + " The app checks the saved servers before continuing.",
-            section="Server setup",
+            tr("Continue setup"),
+            [tr("Continue with these servers"), tr("Edit server details"), tr("Back")],
+            tr("A · {0}\nB · {1}\nLast step · {2}.").format(
+                saved["a"], saved["b"], tr(STEPS[draft["step"] - 1])
+            )
+            + tr(" The app checks the saved servers before continuing."),
+            section=tr("Server setup"),
         )
         if choice not in (0, 1):
             return False
@@ -177,13 +178,13 @@ def setup(screen, perform, saved, draft=None):
             connection = edit_servers(screen, saved)
             if connection is None:
                 return False
-        screen.heading("Sign in to your servers", "Server setup", "1 of 4")
-        screen.note("The terminal asks for each password when needed. Typing stays hidden.")
+        screen.heading(tr("Sign in to your servers"), tr("Server setup"), tr("1 of 4"))
+        screen.note(tr("The terminal asks for each password when needed. Typing stays hidden."))
         screen.note(
-            "On a first login, compare the SSH fingerprint with your provider's panel before typing yes."
+            tr("On a first login, compare the SSH fingerprint with your provider's panel before typing yes.")
         )
         screen.note(
-            "If your login needs administrator rights, enter its password again when prompted."
+            tr("If your login needs administrator rights, enter its password again when prompted.")
         )
         steps = SetupSteps(screen, connection)
         steps.resuming = resuming
@@ -198,17 +199,15 @@ def setup(screen, perform, saved, draft=None):
         break
     if result.profiles:
         description = (
-            "Both VPN connections passed the internet test.\n"
-            "AmneziaVPN · Import A-AmneziaVPN.conf with + → Import from file.\n"
-            "Xray · Import the link in A-Xray.txt if your network blocks UDP.\n"
+            tr("Both VPN connections passed the internet test.\nAmneziaVPN · Import A-AmneziaVPN.conf with + → Import from file.\nXray · Import the link in A-Xray.txt if your network blocks UDP.\n")
             + str(result.profiles)
         )
         while (
             screen.choose(
-                "Your VPN is ready",
-                ["Open profiles folder [O]", "Back"],
+                tr("Your VPN is ready"),
+                [tr("Open profiles folder [O]"), tr("Back")],
                 description,
-                section="Server setup",
+                section=tr("Server setup"),
                 initial=1,
                 shortcuts={"o": 0},
             )
@@ -217,10 +216,11 @@ def setup(screen, perform, saved, draft=None):
             open_folder(result.profiles)
     else:
         screen.choose(
-            "VPN checked",
-            ["Back"],
-            "Both servers passed their health checks. Internet access was not tested on this computer.\n"
-            "Choose Fix connection with your owner profiles to test internet access.",
-            section="Server setup",
+            tr("VPN checked"),
+            [tr("Back")],
+            tr(
+                "Both servers passed their health checks. Internet access was not tested on this computer.\nChoose Fix connection with your owner profiles to test internet access."
+            ),
+            section=tr("Server setup"),
         )
     return True

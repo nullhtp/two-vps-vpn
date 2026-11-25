@@ -13,6 +13,7 @@ from guests import (
     names_from_file,
     numbered_names,
 )
+from i18n import LANGUAGES, current, save_language, tr
 from setup_wizard import STEPS, setup
 from terminal_ui import ListCursor, Navigate, Screen, read_report, terminal_display
 
@@ -21,10 +22,14 @@ def batch_input(screen):
     from forms import FieldError, form
 
     mode = screen.choose(
-        "Create profiles in bulk",
-        ["Numbered names", "Paste a list of names", "Read a names file"],
-        section="Bulk profiles",
-        hints=["Generate Team-01, Team-02, …", "One device per line", "Import a UTF-8 text file"],
+        tr("Create profiles in bulk"),
+        [tr("Numbered names"), tr("Paste a list of names"), tr("Read a names file")],
+        section=tr("Bulk profiles"),
+        hints=[
+            tr("Generate Team-01, Team-02, …"),
+            tr("One device per line"),
+            tr("Import a UTF-8 text file"),
+        ],
     )
     if mode is None:
         return []
@@ -37,7 +42,7 @@ def batch_input(screen):
             try:
                 label(data["prefix"])
             except ValueError as exc:
-                raise FieldError("prefix", str(exc)) from None
+                raise FieldError("prefix", tr(str(exc))) from None
             for field in ("count", "start"):
                 raw = data[field]
                 if (
@@ -49,28 +54,28 @@ def batch_input(screen):
                     and int(raw) > MAX_DEVICES
                 ):
                     message = (
-                        f"Enter a count between 1 and {MAX_DEVICES}."
+                        tr("Enter a count between 1 and {0}.").format(MAX_DEVICES)
                         if field == "count"
-                        else "Enter a positive starting number."
+                        else tr("Enter a positive starting number.")
                     )
                     raise FieldError(field, message)
 
         if form(
             screen,
-            "Numbered names",
-            {"prefix": "Name prefix", "count": "Device count", "start": "First number"},
+            tr("Numbered names"),
+            {"prefix": tr("Name prefix"), "count": tr("Device count"), "start": tr("First number")},
             data,
             validate=validate,
-            section="Bulk profiles",
-            submit="Review names",
+            section=tr("Bulk profiles"),
+            submit=tr("Review names"),
         ):
             names = numbered_names(data["prefix"], int(data["count"]), int(data["start"]))
             screen.drafts.pop("numbered-devices", None)
             return names
         return []
-    title = "Paste device names" if mode == 1 else "Read a names file"
+    title = tr("Paste device names") if mode == 1 else tr("Read a names file")
     value = ""
-    message = "One device name per line." if mode == 1 else "Enter the path to a UTF-8 file."
+    message = tr("One device name per line.") if mode == 1 else tr("Enter the path to a UTF-8 file.")
     while True:
         value = screen.ask(title, default=value, multiline=mode == 1, description=message)
         if not value:
@@ -82,21 +87,21 @@ def batch_input(screen):
                 else names_from_file(value.strip().strip('"').strip("'"))
             )
         except (OSError, ValueError) as exc:
-            message = str(exc)
+            message = tr(str(exc))
 
 
 def confirm_batch(screen, names):
     preview = ", ".join(names[:3])
     if len(names) > 3:
-        preview += f"  (+{len(names) - 3} more)"
+        preview += tr("  (+{0} more)").format(len(names) - 3)
     while True:
         count = len(names)
-        noun = "device name" if count == 1 else "device names"
+        title = tr("Review {0} device name" if count == 1 else "Review {0} device names").format(count)
         choice = screen.choose(
-            f"Review {count} {noun}",
-            ["Create profiles [Y]", "View all names", "Cancel [N]"],
-            preview + "\nExisting device names reopen their profiles on this computer.",
-            section="Bulk profiles",
+            title,
+            [tr("Create profiles [Y]"), tr("View all names"), tr("Cancel [N]")],
+            preview + tr("\nExisting device names reopen their profiles on this computer."),
+            section=tr("Bulk profiles"),
             initial=2,
             shortcuts={"y": 0, "n": 2},
         )
@@ -105,15 +110,15 @@ def confirm_batch(screen, names):
         cursor = ListCursor()
         while True:
             view = screen.choose(
-                "Names in this batch",
+                tr("Names in this batch"),
                 names,
                 searchable=True,
-                section="Bulk profiles",
+                section=tr("Bulk profiles"),
                 cursor=cursor,
             )
             if view is None:
                 break
-            screen.choose("Device name", ["Back"], names[view], section="Bulk profiles")
+            screen.choose(tr("Device name"), [tr("Back")], names[view], section=tr("Bulk profiles"))
 
 
 def inspect_results(screen, names, completed):
@@ -121,18 +126,18 @@ def inspect_results(screen, names, completed):
     for name in names:
         row = completed.get(name)
         if row is None:
-            statuses.append("Not attempted")
+            statuses.append(tr("Not attempted"))
         elif not row.path:
-            statuses.append("Failed")
+            statuses.append(tr("Failed"))
         else:
-            statuses.append("Reopened" if row.reopened else "Created")
+            statuses.append(tr("Reopened") if row.reopened else tr("Created"))
     cursor = ListCursor()
     while True:
         index = screen.choose(
-            "Device results",
+            tr("Device results"),
             names,
             searchable=True,
-            section="Bulk profiles",
+            section=tr("Bulk profiles"),
             hints=statuses,
             cursor=cursor,
         )
@@ -141,9 +146,9 @@ def inspect_results(screen, names, completed):
         name = names[index]
         row = completed.get(name)
         detail = (
-            (row.error or str(row.path)) if row else "You can retry this device from Batch results."
+            (row.error or str(row.path)) if row else tr("You can retry this device from Batch results.")
         )
-        screen.choose(name, ["Back"], statuses[index] + "\n" + detail, section="Bulk profiles")
+        screen.choose(name, [tr("Back")], statuses[index] + "\n" + detail, section=tr("Bulk profiles"))
 
 
 def batch_results(screen, perform, names):
@@ -151,8 +156,8 @@ def batch_results(screen, perform, names):
     requested = {name.casefold(): name for name in names}
     remaining = names
     while True:
-        screen.heading("Creating profiles", "Bulk profiles")
-        screen.note("Connecting to the servers…")
+        screen.heading(tr("Creating profiles"), tr("Bulk profiles"))
+        screen.note(tr("Connecting to the servers…"))
         try:
             result = perform("share-batch", devices=remaining, progress=screen.progress)
         finally:
@@ -169,18 +174,18 @@ def batch_results(screen, perform, names):
         description = BatchResult(rows, pending).summary(" · ")
         if folder:
             description += "\n" + str(folder)
-        actions = ["View device results"]
+        actions = [tr("View device results")]
         if folder:
-            actions.append("Open profiles folder [O]")
+            actions.append(tr("Open profiles folder [O]"))
         if remaining:
-            actions.append(f"Retry unfinished devices ({len(remaining)})")
-        actions.append("Back")
+            actions.append(tr("Retry unfinished devices ({0})").format(len(remaining)))
+        actions.append(tr("Back"))
         while True:
             choice = screen.choose(
-                "Batch results",
+                tr("Batch results"),
                 actions,
                 description,
-                section="Bulk profiles",
+                section=tr("Bulk profiles"),
                 initial=0 if remaining else len(actions) - 1,
                 shortcuts={"o": 1} if folder else None,
             )
@@ -225,35 +230,38 @@ def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
                             for k in ("a", "b")
                         ):
                             context = (
-                                "Unfinished setup · A "
+                                tr("Unfinished setup · A ")
                                 + endpoints["a"].rsplit("@", 1)[-1]
                                 + " · B "
                                 + endpoints["b"].rsplit("@", 1)[-1]
                             )
-                        context += "\nContinue setup · " + STEPS[pending["step"] - 1]
+                        context += tr("\nContinue setup · ") + tr(STEPS[pending["step"] - 1])
                         if pending["step"] < 4 or not saved.get("a"):
-                            primary, title = 4, "Set up my VPN"
+                            primary, title = 4, tr("Set up my VPN")
                     if focus is None or primary != previous_primary:
                         focus = primary
                     previous_primary = primary
                     choice = screen.choose(
                         title,
-                        [r[1] for r in HOME],
+                        [tr(row[1]) for row in HOME],
                         context,
-                        back="Quit",
+                        back=tr("Quit"),
                         initial=focus,
-                        section="Your VPN  /  Next step",
-                        groups={0: "Device access", 4: "Servers"},
+                        section=tr("Your VPN  /  Next step"),
+                        home=True,
+                        shortcuts={"l": 9, "д": 9},
+                        groups={0: tr("Device access"), 4: tr("Servers")},
                         hints=[
-                            "Use your own VPN profile",
-                            "Create a separate guest profile",
-                            "Search, share or revoke",
-                            "Issue a profile per device",
-                            "Install or check your VPN",
-                            "Test connections from here",
-                            "See a website’s route",
-                            "Backups, alerts and updates",
-                            "Update this app",
+                            tr("Use your own VPN profile"),
+                            tr("Create a separate guest profile"),
+                            tr("Search, share or revoke"),
+                            tr("Issue a profile per device"),
+                            tr("Install or check your VPN"),
+                            tr("Test connections from here"),
+                            tr("See a website’s route"),
+                            tr("Backups, alerts and updates"),
+                            tr("Update this app"),
+                            tr("Change the interface language"),
                         ],
                     )
                     if choice is None:
@@ -263,16 +271,27 @@ def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
                     saved.get("a") and saved.get("b")
                 ):
                     next_step = screen.choose(
-                        "Set up your two servers first",
-                        ["Set up my VPN", "Back"],
-                        "Have the IP address and login for each server ready. The wizard can also open an existing installation.",
-                        section="First use",
+                        tr("Set up your two servers first"),
+                        [tr("Set up my VPN"), tr("Back")],
+                        tr(
+                            "Have the IP address and login for each server ready. The wizard can also open an existing installation."
+                        ),
+                        section=tr("First use"),
                     )
                     if next_step != 0:
                         action, value = "home", None
                         continue
                     action, value = "setup", None
-                if action == "local":
+                if action == "language":
+                    choice = screen.choose(
+                        tr("Choose your language"),
+                        ["Русский", "English"],
+                        section="Language / Язык",
+                        initial=LANGUAGES.index(current()),
+                    )
+                    if choice is not None:
+                        save_language(perform("app-state"), LANGUAGES[choice])
+                elif action == "local":
                     connect_computer(screen, perform)
                 elif action == "give":
                     give_access(screen, perform)
@@ -282,7 +301,7 @@ def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
                     row, command = value
                     device_action(screen, perform, row, command)
                 elif action == "lookup-devices":
-                    screen.heading("Searching devices on " + screen.device_server, "Find")
+                    screen.heading(tr("Searching devices on ") + screen.device_server, tr("Find"))
                     rows = perform("devices")
                     find(screen, perform, query=value, rows=rows)
                 elif action == "bulk":
@@ -294,24 +313,26 @@ def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
                         focus = 0
                 elif action == "check":
                     if saved.get("_direct_active"):
-                        screen.heading("Checking direct Russian exit", "Connection")
+                        screen.heading(tr("Checking direct Russian exit"), tr("Connection"))
                         perform("entry-check")
                         screen.choose(
-                            "Both paths passed",
-                            ["Back"],
-                            "Russian sites saw A. Other sites saw B through the encrypted IPv6 link.",
+                            tr("Both paths passed"),
+                            [tr("Back")],
+                            tr(
+                                "Russian sites saw A. Other sites saw B through the encrypted IPv6 link."
+                            ),
                         )
                     else:
                         diagnostic_flow(screen, perform)
                 elif action == "route":
                     destination = screen.ask(
-                        "Which exit does a website use?",
-                        description="Enter a website or an IP address.",
+                        tr("Which exit does a website use?"),
+                        description=tr("Enter a website or an IP address."),
                     )
                     if destination:
                         read_report(
                             screen,
-                            "Website route",
+                            tr("Website route"),
                             perform("route", device=destination.strip()),
                         )
                 elif action == "maintenance":
@@ -337,16 +358,16 @@ def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
                 subprocess.CalledProcessError,
             ) as exc:
                 message = (
-                    str(exc)
+                    tr(str(exc))
                     if not isinstance(exc, KeyboardInterrupt)
-                    else "You can return to this task from Home."
+                    else tr("You can return to this task from Home.")
                 )
                 try:
                     screen.choose(
-                        "Interrupted"
+                        tr("Interrupted")
                         if isinstance(exc, KeyboardInterrupt)
-                        else "Action needs attention",
-                        ["Back"],
+                        else tr("Action needs attention"),
+                        [tr("Back")],
                         message,
                     )
                 except Navigate as jump:

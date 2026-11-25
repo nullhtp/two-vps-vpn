@@ -2,8 +2,8 @@
 
 import argparse
 import hashlib
-import ipaddress
 import io
+import ipaddress
 import json
 import os
 import subprocess
@@ -21,6 +21,7 @@ from configs import AWG, kv
 from controller import local_lock, make_private_subdir, prepare_state, state_directory
 from guest_node import label
 from home import pair_file
+from i18n import tr
 from plan import choose, pair_id
 from profiles import amnezia, mac_uplink, private, xray
 from transport import Host
@@ -58,7 +59,7 @@ def selected(root, saved):
 @contextmanager
 def hosts_for(saved):
     if not all(saved.get(k) for k in ("a", "b")):
-        raise ValueError("Set up or select the original server pair first.")
+        raise ValueError(tr("Set up or select the original server pair first."))
     with tempfile.TemporaryDirectory(prefix="ve-", dir=None if os.name == "nt" else "/tmp") as temp:
         from login_session import LoginSession
 
@@ -93,9 +94,9 @@ def inspect(hosts):
         for fam in (4, 6):
             base[role + str(fam)] = choose(info, fam, None, role.upper())[0]
         if info["arch"] != "x86_64" or not info["tun"] or not info["systemd"]:
-            raise ValueError("This installation needs Ubuntu x86-64 with systemd and TUN.")
+            raise ValueError(tr("This installation needs Ubuntu x86-64 with systemd and TUN."))
         if not (info.get("legacy") or info.get("owned")):
-            raise ValueError("Complete the original installation before adding this entry.")
+            raise ValueError(tr("Complete the original installation before adding this entry."))
     probes = [
         h.read("entry_probe.py", h.role, base["b6" if h.role == "A" else "a6"]) for h in hosts
     ]
@@ -113,15 +114,15 @@ def inspect(hosts):
         sni=existing.get("sni", "www.microsoft.com"),
     )
     if not all(base.values()):
-        raise ValueError("No free entry ports found.")
+        raise ValueError(tr("No free entry ports found."))
     plans = []
     for h, pr in zip(hosts, probes):
         owned = pr.pop("owned")
         p = dict(base, role=h.role, **pr)
         if h.role == "A" and not (p["gw4"] and p["gw6"]):
-            raise ValueError("Cannot identify the public IPv4/IPv6 gateways on A.")
+            raise ValueError(tr("Cannot identify the public IPv4/IPv6 gateways on A."))
         if owned and owned != p:
-            raise ValueError("Existing entry settings differ on " + h.role + ". Review them first.")
+            raise ValueError(tr("Existing entry settings differ on ") + h.role + tr(". Review them first."))
         plans.append(p)
     return base, plans
 
@@ -160,7 +161,7 @@ def country_seed(root, out):
                 continue
         build(file, out / "ru.nft", stamp, "inet vpn_entry")
         return
-    raise ValueError("Unable to get current Russian IPv4/IPv6 ranges.")
+    raise ValueError(tr("Unable to get current Russian IPv4/IPv6 ranges."))
 
 
 def send_install(host, p, bins, seed):
@@ -191,7 +192,7 @@ def private_folder(path, pair):
     if path.exists() and (not path.is_dir() or any(path.iterdir())):
         marker = path / ".vpn-entry-pair"
         if not marker.is_file() or marker.read_text() != pair:
-            raise ValueError("Choose an empty new folder for the direct profiles.")
+            raise ValueError(tr("Choose an empty new folder for the direct profiles."))
     prepare_state(path)
     private(path / ".vpn-entry-pair", pair)
 
@@ -204,13 +205,13 @@ def profile_for(host, p, root, bins, folder, name="Owner", expected=None):
     make_private_subdir(keydir)
     keyfile = keydir / (hashlib.sha256(name.casefold().encode()).hexdigest() + ".json")
     if expected is not None and not keyfile.is_file():
-        raise ValueError("Open this device on the computer that issued it.")
+        raise ValueError(tr("Open this device on the computer that issued it."))
     if not keyfile.exists():
         record = json.loads(subprocess.check_output([str(local_binary(bins, "probe")), "keygen"]))
         private(keyfile, json.dumps(record))
     local = json.loads(keyfile.read_text())
     if expected is not None and local["public"] != expected:
-        raise ValueError("This local key has changed. Refresh Devices.")
+        raise ValueError(tr("This local key has changed. Refresh Devices."))
     access = rpc(
         host, p["pair"], "peer", name=name, public=local["public"], existing=expected is not None
     )
@@ -273,10 +274,10 @@ def verify(hosts, p, folder, bins, offline=False):
     up = mac_uplink()
     for title, run in [
         ("Xray REALITY / XHTTP", lambda: xray(folder, "A", bins, targets, up)),
-        ("AmneziaVPN IPv4", lambda: amnezia(folder, "A", bins, with_dns, False, up)),
-        ("Native AmneziaWG dual stack", lambda: amnezia(folder, "A", bins, targets, True, up)),
+        (tr("AmneziaVPN IPv4"), lambda: amnezia(folder, "A", bins, with_dns, False, up)),
+        (tr("Native AmneziaWG dual stack"), lambda: amnezia(folder, "A", bins, targets, True, up)),
     ]:
-        print(title + (" · inter-server path offline" if offline else " · split exits"), flush=True)
+        print(title + (tr(" · inter-server path offline") if offline else tr(" · split exits")), flush=True)
         run()
     if not offline:
         for h in hosts:
@@ -286,8 +287,10 @@ def verify(hosts, p, folder, bins, offline=False):
                 -5 <= time.time() - s.get("handshake", 0) < 200
                 and any(e.startswith("[" + other + "]:") for e in s.get("endpoint", []))
             ):
-                raise RuntimeError("No recent, authenticated IPv6 transit handshake on " + h.role)
-        print("Both endpoints confirmed the IPv6 AmneziaWG transit.", flush=True)
+                raise RuntimeError(
+                    tr("No recent, authenticated IPv6 transit handshake on ") + h.role
+                )
+        print(tr("Both endpoints confirmed the IPv6 AmneziaWG transit."), flush=True)
 
 
 def install(hosts, root, saved, output):
@@ -304,7 +307,7 @@ def install(hosts, root, saved, output):
         country_seed(root, Path(temp))
         pubs = []
         for h, plan in zip(hosts, plans):
-            print("Preparing independent entry services on " + h.role, flush=True)
+            print(tr("Preparing independent entry services on ") + h.role, flush=True)
             pubs.append(send_install(h, plan, bins, Path(temp) / "ru.nft"))
     for i, h in enumerate(hosts):
         rpc(
@@ -319,7 +322,7 @@ def install(hosts, root, saved, output):
     live = rpc(hosts[0], p["pair"], "status")
     if live["link"] != "active":
         rpc(hosts[0], p["pair"], "front")
-        print("Testing Russian HTTPS before starting the new A-to-B link.", flush=True)
+        print(tr("Testing Russian HTTPS before starting the new A-to-B link."), flush=True)
         verify(hosts, p, folder, bins, True)
     for h in reversed(hosts):
         rpc(h, p["pair"], "up")
@@ -327,7 +330,7 @@ def install(hosts, root, saved, output):
     path = pointer(root, saved)
     make_private_subdir(path.parent)
     private(path, json.dumps(dict(p, folder=str(folder), checked=int(time.time()))))
-    print("Ready ·", folder, flush=True)
+    print(tr("Ready ·"), folder, flush=True)
 
 
 def command(argv=None):
@@ -335,7 +338,7 @@ def command(argv=None):
 
     parser = argparse.ArgumentParser(
         prog="vpn direct",
-        description="Use A for Russian IPs and an encrypted IPv6 connection to B for other destinations.",
+        description=tr("Use A for Russian IPs and an encrypted IPv6 connection to B for other destinations."),
     )
     parser.add_argument(
         "operation",
@@ -361,7 +364,7 @@ def command(argv=None):
             for h in hosts:
                 rpc(h, pair, "rollback")
             pointer(root, saved).unlink(missing_ok=True)
-            print("Direct profiles disabled. Original profiles are available.")
+            print(tr("Direct profiles disabled. Original profiles are available."))
         elif args.operation == "status":
             for h in hosts:
                 print(h.role, json.dumps(rpc(h, pair, "status")))
@@ -372,13 +375,13 @@ def command(argv=None):
 
             result = rpc(hosts[0], pair, "route", name=hostname(args.value or ""))
             for r in result["addresses"]:
-                path = {"A": "Device → A → Site", "B": "Device → A → B → Site"}.get(
+                path = {"A": tr("Device → A → Site"), "B": tr("Device → A → B → Site")}.get(
                     r["exit"], r["exit"]
                 )
                 print(r["ip"], path)
         elif args.operation == "share":
             if not args.value or args.value.casefold() == "owner":
-                raise ValueError("Choose a guest device name.")
+                raise ValueError(tr("Choose a guest device name."))
             from guests import export_for_sharing
 
             print(
@@ -397,9 +400,9 @@ def command(argv=None):
                     None,
                 )
                 if not pick or pick["owner"]:
-                    raise ValueError("Choose an active guest device.")
+                    raise ValueError(tr("Choose an active guest device."))
                 rpc(hosts[0], pair, "revoke", name=pick["name"], public=pick["public"])
                 from entry_tui import cleanup_guest
 
                 cleanup_guest(root, dict(p, folder=str(folder)), pick)
-                print("Revoked", pick["name"])
+                print(tr("Revoked"), pick["name"])

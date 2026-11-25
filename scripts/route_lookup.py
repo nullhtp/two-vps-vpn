@@ -11,12 +11,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from controller import make_private_subdir
+from i18n import tr
 
 
 def hostname(value):
     value = value.strip()
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
-        raise ValueError("Invalid character in website address.")
+        raise ValueError(tr("Invalid character in website address."))
     try:
         return str(ipaddress.ip_address(value.strip("[]")))
     except ValueError:
@@ -27,7 +28,7 @@ def hostname(value):
         or parsed.username is not None
         or not parsed.hostname
     ):
-        raise ValueError("Enter an IP address, website name or HTTP(S) URL.")
+        raise ValueError(tr("Enter an IP address, website name or HTTP(S) URL."))
     host = parsed.hostname.rstrip(".").encode("idna").decode("ascii")
     try:
         return str(ipaddress.ip_address(host))
@@ -36,7 +37,7 @@ def hostname(value):
             re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", x)
             for x in host.split(".")
         ):
-            raise ValueError("Invalid website name.")
+            raise ValueError(tr("Invalid website name."))
     return host
 
 
@@ -69,7 +70,7 @@ def route_report(name,result,root,direct=False):
     cache = root / "cache" / "countries"
     make_private_subdir(cache)
     if not re.fullmatch(r"\d{4}-(?:0[1-9]|1[012])", month):
-        raise ValueError("Unrecognized country data release.")
+        raise ValueError(tr("Unrecognized country data release."))
     archive = cache / (month + ".csv.gz")
     country, note = {}, ""
     if addresses:
@@ -103,30 +104,30 @@ def route_report(name,result,root,direct=False):
                 country = countries(archive, addresses)
         except (OSError, ValueError, EOFError, subprocess.SubprocessError):
             note = (
-                "The country database could not be read. Exit results below come from the server."
+                tr("The country database could not be read. Exit results below come from the server.")
             )
     decision = "A" if direct else "B"
-    lines = [f"{name} · DNS and routes on {decision} · DB-IP {month}"]
+    lines = [tr("{0} · DNS and routes on {1} · DB-IP {2}").format(name, decision, month)]
     for dest in dict.fromkeys(row["exit"] for row in rows):
         lines.append("")
         if dest in ("A", "B"):
             route = (
-                ("Device → A → Site" if direct else "Device → A → B → A → Site")
+                (tr("Device → A → Site") if direct else tr("Device → A → B → A → Site"))
                 if dest == "A"
-                else "Device → A → B → Site"
+                else tr("Device → A → B → Site")
             )
-            lines.extend([route, f"Main profile · VPN ends at {decision} · Site sees {dest}"])
+            lines.extend([route, tr("Main profile · VPN ends at {0} · Site sees {1}").format(decision, dest)])
         else:
             lines.append(
-                "Main profile · Route unconfirmed"
+                tr("Main profile · Route unconfirmed")
                 if dest in ("Unknown","Unavailable")
-                else "Special address · No public exit"
+                else tr("Special address · No public exit")
             )
         for row in (r for r in rows if r["exit"] == dest):
             lines.append(
                 f"{row['ip']}   {country.get(row['ip'], '—')}   "
-                + (f"Exit {dest}" if dest in ("A", "B") else dest)
-                + (" · " + row["reason"] if row.get("reason") else "")
+                + (tr("Exit {0}").format(dest) if dest in ("A", "B") else tr(dest))
+                + (" · " + tr(row["reason"]) if row.get("reason") else "")
             )
     if note:
         lines.append(note)

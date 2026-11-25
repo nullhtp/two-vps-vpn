@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from controller import local_lock, make_private_subdir
+from i18n import tr
 
 
 def library(name, root):
@@ -22,7 +23,7 @@ def library(name, root):
     target = store / tag
     with local_lock(store / ".install.lock"):
         if not target.exists():
-            print("Preparing QR and encrypted backup support on this computer…", flush=True)
+            print(tr("Preparing QR and encrypted backup support on this computer…"), flush=True)
             with tempfile.TemporaryDirectory(dir=store) as temp:
                 staging = Path(temp) / "packages"
                 subprocess.run(

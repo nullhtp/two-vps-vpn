@@ -9,7 +9,14 @@ from assets import ensure
 from controller import local_lock, make_private_subdir
 from entry_mode import hosts_for, install, pointer, profile_for, rpc, selected, verify
 from guest_node import label
-from guests import BatchResult, ProfileResult, device_names, export_for_sharing, sharing_path
+from guests import (
+    BatchResult,
+    ProfileResult,
+    device_names,
+    export_for_sharing,
+    sharing_path,
+)
+from i18n import tr
 from profiles import private
 from route_lookup import hostname, route_report
 
@@ -84,7 +91,7 @@ def perform(root, saved, action, device=None, devices=None, progress=None):
         with local_lock(root / ".lock"):
             p = selected(root, saved)
             if not p:
-                raise ValueError("Install the direct entry first.")
+                raise ValueError(tr("Install the direct entry first."))
             p["primary"] = bool(device)
             private(pointer(root, saved), json.dumps(p))
         return
@@ -93,13 +100,13 @@ def perform(root, saved, action, device=None, devices=None, progress=None):
             install(hosts, root, saved, None)
         return
     if not p:
-        raise ValueError("The direct entry is not configured on this computer.")
+        raise ValueError(tr("The direct entry is not configured on this computer."))
     folder = Path(p["folder"])
     if action == "this-computer":
         file = folder / "A-AmneziaVPN.conf"
         if not file.is_file():
             raise ValueError(
-                "The direct owner profile is missing. Reopen the direct entry setup on its issuing computer."
+                tr("The direct owner profile is missing. Reopen the direct entry setup on its issuing computer.")
             )
         return file
     if action == "cached-devices":
@@ -130,7 +137,7 @@ def perform(root, saved, action, device=None, devices=None, progress=None):
                 row = next((r for r in rows if r["name"] == device), None)
                 if not row or not row["local"]:
                     raise ValueError(
-                        "This profile was revoked or belongs to another issuing computer."
+                        tr("This profile was revoked or belongs to another issuing computer.")
                     )
                 if row["seen"] or time.monotonic() >= limit:
                     return row["seen"]
@@ -146,7 +153,7 @@ def perform(root, saved, action, device=None, devices=None, progress=None):
 
         def issue(name, expected=None):
             if label(name).casefold() == "owner":
-                raise ValueError("Choose a guest name. Owner is reserved for this computer.")
+                raise ValueError(tr("Choose a guest name. Owner is reserved for this computer."))
             return profile_for(a, p, root, bins, folder, name, expected)
 
         if action == "share-batch":
@@ -157,9 +164,9 @@ def perform(root, saved, action, device=None, devices=None, progress=None):
                 try:
                     rows.append(issue(name))
                 except ValueError as exc:
-                    rows.append(ProfileResult(name, error=str(exc)))
+                    rows.append(ProfileResult(name, error=tr(str(exc))))
                 except (OSError, RuntimeError) as exc:
-                    rows.append(ProfileResult(name, error=str(exc)))
+                    rows.append(ProfileResult(name, error=tr(str(exc))))
                     return BatchResult(rows, names[i:])
             inventory(a, p, root)
             return BatchResult(rows, [])
@@ -170,36 +177,40 @@ def perform(root, saved, action, device=None, devices=None, progress=None):
             profile = issue(device)
             inventory(a, p, root)
             return profile
-        raise ValueError("Unknown direct entry operation")
+        raise ValueError(tr("Unknown direct entry operation"))
 
 
 def settings(screen, perform):
     p = perform("entry-state")
     if not p:
         choice = screen.choose(
-            "Direct Russian exit",
-            ["Install separate profiles", "Back"],
-            "Russian IPs go directly from A to the site. Other destinations go from A through B. This adds two new entry ports and new keys. Existing profiles stay available.",
-            section="Routing",
+            tr("Direct Russian exit"),
+            [tr("Install separate profiles"), tr("Back")],
+            tr(
+                "Russian IPs go directly from A to the site. Other destinations go from A through B. This adds two new entry ports and new keys. Existing profiles stay available."
+            ),
+            section=tr("Routing"),
             initial=1,
         )
         if choice == 0:
-            screen.heading("Setting up the direct Russian exit", "Routing")
+            screen.heading(tr("Setting up the direct Russian exit"), tr("Routing"))
             perform("entry-install")
             screen.choose(
-                "Direct profiles are ready",
-                ["Back"],
-                "Open Connect this computer or Give someone access on Home.",
+                tr("Direct profiles are ready"),
+                [tr("Back")],
+                tr("Open Connect this computer or Give someone access on Home."),
             )
         return
     direct = p.get("primary", True)
-    options = ["Use original profiles" if direct else "Use direct profiles", "Back"]
+    options = [tr("Use original profiles") if direct else tr("Use direct profiles"), tr("Back")]
     choice = screen.choose(
-        "Profile group on this computer",
+        tr("Profile group on this computer"),
         options,
-        ("Selected: Direct Russian exit. " if direct else "Selected: Original via B. ")
-        + "The choice applies to owner files, guest devices, diagnostics and website routes in this app. Imported devices keep using their own profiles.",
-        section="Routing",
+        (tr("Selected: Direct Russian exit. ") if direct else tr("Selected: Original via B. "))
+        + tr(
+            "The choice applies to owner files, guest devices, diagnostics and website routes in this app. Imported devices keep using their own profiles."
+        ),
+        section=tr("Routing"),
         initial=1,
     )
     if choice == 0:

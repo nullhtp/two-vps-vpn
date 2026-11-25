@@ -11,6 +11,7 @@ from typing import Optional
 from configs import kv
 from controller import make_private_subdir
 from guest_node import label
+from i18n import tr
 from profiles import private
 
 # The largest guest subnet allocated by guest_node.select_pool is a /25.
@@ -27,19 +28,19 @@ def device_names(lines):
         try:
             name = label(line)
         except ValueError as exc:
-            raise ValueError(f"Line {index}: {exc}") from exc
+            raise ValueError(tr("Line {0}: {1}").format(index, exc)) from exc
         names.setdefault(name.casefold(), name)
         if len(names) > MAX_DEVICES:
-            raise ValueError(f"The largest guest subnet holds {MAX_DEVICES} devices.")
+            raise ValueError(tr("The largest guest subnet holds {0} devices.").format(MAX_DEVICES))
     if not names:
-        raise ValueError("Enter at least one device name.")
+        raise ValueError(tr("Enter at least one device name."))
     return list(names.values())
 
 
 def numbered_names(prefix, count, start=1):
     prefix = label(prefix)
     if not 1 <= count <= MAX_DEVICES or start < 1:
-        raise ValueError(f"Choose 1 to {MAX_DEVICES} devices and a starting number of 1 or higher.")
+        raise ValueError(tr("Choose 1 to {0} devices and a starting number of 1 or higher.").format(MAX_DEVICES))
     return device_names(f"{prefix}-{n:02d}" for n in range(start, start + count))
 
 
@@ -99,10 +100,10 @@ class BatchResult:
         reopened = sum(r.reopened for r in ready)
         return separator.join(
             (
-                f"Created {len(ready) - reopened}",
-                f"Reopened {reopened}",
-                f"Failed {len(self.rows) - len(ready)}",
-                f"Not attempted {len(self.pending)}",
+                tr("Created {0}").format(len(ready) - reopened),
+                tr("Reopened {0}").format(reopened),
+                tr("Failed {0}").format(len(self.rows) - len(ready)),
+                tr("Not attempted {0}").format(len(self.pending)),
             )
         )
 
@@ -114,7 +115,7 @@ class GuestAccess:
         elif (info["legacy"] or {}).get("role") == "B":
             self.layout = "legacy"
         else:
-            raise ValueError("No managed VPN installation was found on server B.")
+            raise ValueError(tr("No managed VPN installation was found on server B."))
         self.host = host
         self.machine = info["machine"]
         self.store = root / "access" / hashlib.sha256(self.machine.encode()).hexdigest()[:18]
@@ -161,12 +162,12 @@ class GuestAccess:
         keys = self.keyfile(name)
         active = self.request("get", name)["public"]
         if expected is not None and active != expected:
-            raise ValueError("This profile changed or was revoked. Refresh Devices.")
+            raise ValueError(tr("This profile changed or was revoked. Refresh Devices."))
         if active:
             local = json.loads(keys.read_text(encoding="utf-8")) if keys.is_file() else None
             if not local or local["public"] != active:
                 raise ValueError(
-                    "This device is registered with another key. Reopen it on the issuing computer."
+                    tr("This device is registered with another key. Reopen it on the issuing computer.")
                 )
         else:
             make_private_subdir(keys.parent)
@@ -190,7 +191,7 @@ class GuestAccess:
 
         path = self.keyfile(name)
         if not path.is_file():
-            raise ValueError("Open this profile on the computer that issued it.")
+            raise ValueError(tr("Open this profile on the computer that issued it."))
         local = json.loads(path.read_text(encoding="utf-8"))
         deadline = time.monotonic() + timeout
         while True:
@@ -208,7 +209,7 @@ class GuestAccess:
         keys = self.keyfile(name)
         active = self.request("get", name)["public"]
         if expected is not None and active != expected:
-            raise ValueError("This profile changed. Refresh Devices before revoking access.")
+            raise ValueError(tr("This profile changed. Refresh Devices before revoking access."))
         result = self.request("revoke", name, public=active)
         if keys.is_file():
             local = json.loads(keys.read_text(encoding="utf-8"))
@@ -232,25 +233,25 @@ class GuestAccess:
             try:
                 rows.append(self.issue(name, plan))
             except ValueError as exc:
-                rows.append(ProfileResult(name, error=str(exc)))
+                rows.append(ProfileResult(name, error=tr(str(exc))))
             except (OSError, RuntimeError) as exc:
-                rows.append(ProfileResult(name, error=str(exc)))
+                rows.append(ProfileResult(name, error=tr(str(exc))))
                 return BatchResult(rows, names[i + 1 :])
         return BatchResult(rows, [])
 
 
 def print_result(command, result, name=None):
     if command == "users":
-        print("\n".join(result) if result else "No active guest devices.")
+        print("\n".join(result) if result else tr("No active guest devices."))
     elif command == "revoke":
-        print(f"Access revoked for {name}." if result else f"{name} already has no guest access.")
+        print(tr("Access revoked for {0}.").format(name) if result else tr("{0} already has no guest access.").format(name))
     elif command == "share":
         print(
-            f"{'Reopened' if result.reopened else 'Created'} profile for {result.name}\n{result.path}"
+            tr("{0} profile for {1}\n{2}").format(tr('Reopened' if result.reopened else 'Created'), result.name, result.path)
         )
     else:
         for row in result.rows:
             print(f"{row.name}  {row.path or row.error}")
         if result.pending:
-            print("Not attempted: " + ", ".join(result.pending))
+            print(tr("Not attempted: ") + ", ".join(result.pending))
         print(result.summary())
