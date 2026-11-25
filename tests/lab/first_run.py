@@ -187,8 +187,8 @@ def drive(folder, passwords):
         for dest, (ip, _) in zip(("ru", "world"), SERVERS.values()):
             assert transcript.count(f"{dest}.vpn.test → {ip} (HTTPS 200)") == 2, dest
         assert transcript.count("api.ipify.org → ") == 2, "public HTTPS"
-        proc.expect_exact("Enter Back")
-        proc.sendline("")
+        proc.expect_exact("Esc/Q Back")
+        proc.send("\r")
         proc.expect_exact("Esc/Q Quit")
         proc.send("q")
         proc.expect(pexpect.EOF)

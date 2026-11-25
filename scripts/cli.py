@@ -425,10 +425,10 @@ def main():
                     setattr(action, key, value)
                 action.review = review
                 action.profiles_dir = None
-            result = run_command(action, root, batch, ask, progress)
-            if command == "setup" and result is not None:
+            try:
+                return run_command(action, root, batch, ask, progress)
+            finally:
                 saved.update(saved_hosts(root))
-            return result
 
         return run(perform, saved)
     if args.command in ("share", "revoke"):

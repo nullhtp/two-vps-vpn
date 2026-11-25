@@ -14,7 +14,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import cli
 from login_session import LoginSession
 from plan import choose
-from setup_wizard import endpoint, server_fields
+from setup_wizard import endpoint, server_fields, setup
+from terminal_ui import Screen
 from test_install import host
 
 
@@ -59,17 +60,22 @@ class SetupTest(unittest.TestCase):
 
     def run_setup(self, accept=True, fail_test=False, reaches_review=True):
         output = io.StringIO()
-        review = "1" if accept else "2"
+        review = "1" if accept else "q"
         answers = ["192.0.2.1:2201", "alice", "192.0.2.2", "bob"]
-        if accept:
+        if fail_test or not reaches_review:
             answers.append("")
-        keys = iter(["5", review, "q"] if reaches_review else ["5", "q"])
+        keys = ["5"]
+        if reaches_review:
+            keys.append(review)
+        if reaches_review and accept and not fail_test:
+            keys.append("\r")
+        keys = iter(keys + ["q"])
         output.isatty = lambda: True
         with (
             patch.object(sys, "argv", ["vpn", "access", "--state-dir", str(self.state)]),
             patch.object(sys.stdin, "isatty", return_value=True),
             patch("access_tui.terminal_display", return_value=nullcontext(True)),
-            patch("access_tui.read_key", side_effect=lambda: next(keys)),
+            patch("terminal_ui.read_key", side_effect=lambda: next(keys)),
             patch("builtins.input", side_effect=answers),
             patch("cli.LoginSession", side_effect=self.session),
             patch("cli.Host", side_effect=AssertionError("setup must support password logins")),
@@ -131,6 +137,40 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(list(self.state.rglob("device.json")))
         self.assertEqual(self.actions, [])
 
+    def test_back_and_edit_at_review_keep_values_and_never_install(self):
+        draft = {}
+        seen = []
+
+        def inspect(command, connection, review):
+            self.assertEqual(command, "setup")
+            seen.append(connection)
+            self.assertFalse(review({"a4": connection["a_v4"], "b4": "192.0.2.2"}, "new"))
+
+        with (
+            patch("terminal_ui.read_key", side_effect=["2", "q"]),
+            patch(
+                "builtins.input",
+                side_effect=[
+                    "192.0.2.1:2200",
+                    "alice",
+                    "q",
+                    "",
+                    "",
+                    "192.0.2.2",
+                    "bob",
+                    "192.0.2.3",
+                    "",
+                    "",
+                    "",
+                ],
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertFalse(setup(Screen(True), inspect, draft))
+        self.assertEqual([row["a"] for row in seen], ["alice@192.0.2.1", "alice@192.0.2.3"])
+        self.assertEqual([row["a_port"] for row in seen], [2200, 22])
+        self.assertEqual(seen[0]["b"], seen[1]["b"])
+
     def test_blocked_admin_address_uses_other_server_but_changed_identity_stops(self):
         for error, can_jump in (
             (b"Connection timed out", True),
@@ -172,7 +212,7 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(fields, {"b": "root@192.0.2.2", "b_port": 2222})
         self.info["B"]["addresses"]["eth0"].pop()
         out, counts = self.run_setup(reaches_review=False)
-        self.assertIn("enable IPv6 on server B", out)
+        self.assertIn("enable IPv6 on server B", " ".join(out.split()))
         self.assertEqual(counts, [0, 0, 0, 0])
         self.assertEqual(self.actions, [])
 

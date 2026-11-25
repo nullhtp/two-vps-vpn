@@ -1,210 +1,281 @@
-"""Interactive guest access manager. Uses the system terminal and native SSH prompts."""
+"""Interactive setup and device management, using the same operations as the CLI."""
 
-from contextlib import contextmanager
-import os
-import shutil
 import subprocess
-import sys
 
 from controller import open_folder
 from guest_node import label
-from guests import device_names, names_from_file, numbered_names, print_result
+from guests import MAX_DEVICES, BatchResult, device_names, names_from_file, numbered_names
 from setup_wizard import setup
+from terminal_ui import ListCursor, Screen, terminal_display
 
 
-@contextmanager
-def terminal_display():
-    if os.name != "nt":
-        yield os.environ.get("TERM") != "dumb"
-        return
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-
-    kernel = ctypes.windll.kernel32
-    handle = wintypes.HANDLE(msvcrt.get_osfhandle(sys.stdout.fileno()))
-    mode = wintypes.DWORD()
-    enabled = kernel.GetConsoleMode(handle, ctypes.byref(mode)) and kernel.SetConsoleMode(
-        handle, mode.value | 4
+def show_profile(screen, result):
+    status = "Reopened" if result.reopened else "Created"
+    description = (
+        f"{status} profile for {result.name}\n{result.path}\n"
+        "In AmneziaVPN, use + → Import from file and select VPN.conf."
     )
-    try:
-        yield bool(enabled)
-    finally:
-        if enabled:
-            kernel.SetConsoleMode(handle, mode.value)
+    while (
+        screen.choose(
+            "Profile ready", ["Open folder [O]", "Back"], description, initial=1, shortcuts={"o": 0}
+        )
+        == 0
+    ):
+        open_folder(result.path.parent)
 
 
-def read_key():
-    if os.name == "nt":
-        import msvcrt
-
-        key = msvcrt.getwch()
-        if key in ("\x00", "\xe0"):
-            return {
-                "H": "up",
-                "P": "down",
-                "G": "home",
-                "O": "end",
-                "I": "pageup",
-                "Q": "pagedown",
-            }.get(msvcrt.getwch(), "")
-        return key
-    import select
-    import termios
-    import tty
-
-    fd = sys.stdin.fileno()
-    mode = termios.tcgetattr(fd)
-    try:
-        tty.setcbreak(fd, termios.TCSANOW)
-        key = os.read(fd, 1)
-        if not key:
-            raise EOFError
-        if key == b"\x1b" and select.select([fd], [], [], 0.08)[0]:
-            seq = os.read(fd, 1)
-            if seq in (b"[", b"O"):
-                while len(seq) < 8 and select.select([fd], [], [], 0.08)[0]:
-                    byte = os.read(fd, 1)
-                    seq += byte
-                    if not byte or 64 <= byte[0] <= 126:
-                        break
-            return {
-                b"[A": "up",
-                b"[B": "down",
-                b"OA": "up",
-                b"OB": "down",
-                b"[H": "home",
-                b"[F": "end",
-                b"[5~": "pageup",
-                b"[6~": "pagedown",
-            }.get(seq, "")
-        return key.decode("ascii", errors="ignore")
-    finally:
-        termios.tcsetattr(fd, termios.TCSANOW, mode)
+def create_one(screen, perform):
+    screen.heading("Create or reopen a profile")
+    screen.note("Give this device a name, such as Alex Phone. An existing name reopens its file.")
+    while True:
+        entered = input("\n  Device name (blank to go back) > ").strip()
+        if not entered:
+            return
+        try:
+            name = label(entered)
+            break
+        except ValueError as exc:
+            screen.note(str(exc), "33")
+    screen.note("Connecting to the servers…")
+    show_profile(screen, perform("share", device=name))
 
 
-class Screen:
-    def __init__(self, ansi):
-        self.ansi = ansi
-        self.color = ansi and "NO_COLOR" not in os.environ
-
-    def heading(self, title):
-        if self.ansi:
-            print("\x1b[2J\x1b[H", end="")
-        print("\x1b[1;36mVPN ACCESS\x1b[0m" if self.color else "VPN ACCESS")
-        print(title)
-        width = shutil.get_terminal_size().columns or 80
-        print("─" * min(60, max(1, width - 2)))
-
-    def choose(self, title, items, description="", searchable=False, back="Back", initial=0):
-        index, query = initial, ""
-        while True:
-            visible = [i for i, item in enumerate(items) if query.casefold() in item.casefold()]
-            size = shutil.get_terminal_size()
-            rows = max(1, (size.lines or 24) - 10) if self.ansi else max(1, len(visible))
-            offset = min(max(0, index - rows // 2), max(0, len(visible) - rows))
-            self.heading(title)
-            if description:
-                print(description)
-            if searchable:
-                print(
-                    f"{len(visible)} of {len(items)} devices"
-                    + (f"   Filter: {query}" if query else "")
-                )
-            print()
-            for pos in range(offset, min(offset + rows, len(visible))):
-                text = items[visible[pos]]
-                number = f"{pos + 1}  " if len(visible) <= 9 or not self.ansi else ""
-                pointer = ">" if pos == index and self.ansi else " "
-                line = f" {pointer}  {number}{text}"[: max(1, (size.columns or 80) - 1)]
-                print(f"\x1b[7m{line}\x1b[0m" if self.ansi and pos == index else line)
-            if not visible:
-                print("No matches.")
-            if len(visible) > rows:
-                print(f"    {offset + 1}–{min(offset + rows, len(visible))} of {len(visible)}")
-            find = "   / Filter" if searchable else ""
-            if self.ansi:
-                print(f"\n↑/↓ Move   Enter Select{find}   Esc/Q {back}", flush=True)
-                key = read_key().lower()
-            else:
-                key = input(f"\nNumber{find}   Q {back} > ").strip().lower()
-            if key in ("q", "0", "\x1b", "\x04"):
-                return None
-            if key == "\x03":
-                raise KeyboardInterrupt
-            if key == "/" and searchable:
-                query = input("Filter device names (blank for all) > ").strip()
-                index = 0
-            elif key in ("up", "k", "down", "j", "pageup", "pagedown", "home", "end"):
-                move = {
-                    "up": -1,
-                    "k": -1,
-                    "down": 1,
-                    "j": 1,
-                    "pageup": -rows,
-                    "pagedown": rows,
-                    "home": -len(visible),
-                    "end": len(visible),
-                }
-                index = max(0, min(len(visible) - 1, index + move[key]))
-            elif (key in ("\r", "\n") or not self.ansi and not key) and visible:
-                return visible[index]
-            elif key.isdecimal() and (not self.ansi or len(visible) <= 9):
-                if 1 <= int(key) <= len(visible):
-                    return visible[int(key) - 1]
-
-
-def show_files(screen, command, result):
-    screen.heading("Profile ready" if command == "share" else "Batch results")
-    print_result(command, result)
-    files = [result.path] if command == "share" else [row.path for row in result.rows if row.path]
-    if not files:
-        input("\nPress Enter to return. ")
+def browse_devices(screen, perform, revoke):
+    screen.heading("Active devices")
+    screen.note("Loading devices from server B…")
+    devices = list(perform("users"))
+    if not devices:
+        if revoke:
+            screen.choose("No guest devices to revoke", ["Back"])
+        elif (
+            screen.choose(
+                "No guest devices yet",
+                ["Create a profile", "Back"],
+                "Create a profile for the first phone or computer.",
+            )
+            == 0
+        ):
+            create_one(screen, perform)
         return
-    folder = files[0].parent if len(files) == 1 else files[0].parent.parent
-    print("\nGive each device its own VPN.conf. In AmneziaVPN use + > Import from file.")
-    if input("O Open folder   Enter Back > ").strip().lower() == "o":
-        open_folder(folder)
+    cursor = ListCursor()
+    while devices:
+        title = "Choose a device to revoke" if revoke else "Browse active devices"
+        selected = screen.choose(title, devices, searchable=True, cursor=cursor)
+        if selected is None:
+            return
+        name = devices[selected]
+        if not revoke:
+            screen.heading(name)
+            screen.note("Opening this device’s profile…")
+            show_profile(screen, perform("share", device=name))
+            continue
+        choice = screen.choose(
+            "Revoke access?",
+            ["Keep access", "Revoke access"],
+            f"{name}\nAll copies of this profile will stop working.",
+        )
+        if choice == 1:
+            screen.heading("Revoking access")
+            revoked = perform("revoke", device=name)
+            message = (
+                f"Access revoked for {name}." if revoked else f"{name} already has no guest access."
+            )
+            screen.note(message, "32")
+            input("  Press Enter to return. ")
+            devices.pop(selected)
+            cursor.item = min(selected, len(devices) - 1)
+
+
+def number_field(screen, prompt, maximum=None, default=None):
+    while True:
+        raw = input(f"  {prompt} > ").strip() or default
+        if not raw or raw.lower() == "q":
+            return None
+        if raw.isascii() and raw.isdecimal() and len(raw) <= 48:
+            value = int(raw)
+            if value >= 1 and (maximum is None or value <= maximum):
+                return value
+        screen.note(
+            f"Enter a number from 1 to {maximum}." if maximum else "Enter a positive whole number.",
+            "33",
+        )
 
 
 def batch_input(screen):
     mode = screen.choose(
-        "Create a batch", ["Numbered names", "Paste a list of names", "Read a names file"]
+        "Create profiles in bulk",
+        ["Numbered names", "Paste a list of names", "Read a names file"],
+        section="Bulk profiles",
+        hints=["Generate Team-01, Team-02, …", "One device per line", "Import a UTF-8 text file"],
     )
     if mode is None:
         return []
     if mode == 0:
-        screen.heading("Numbered names")
-        print("Example: Team-01, Team-02, Team-03")
-        prefix = input("Name prefix (blank to go back) > ").strip()
-        if not prefix:
-            return []
-        count = input("Number of devices > ").strip()
-        start = input("First number [1] > ").strip() or "1"
-        if not count.isdecimal() or not start.isdecimal():
-            raise ValueError("Enter whole numbers for the count and first number.")
-        return numbered_names(prefix, int(count), int(start))
-    if mode == 1:
-        screen.heading("Paste device names")
-        print("One name per line. Finish with a single dot on its own line.")
-        lines = []
+        screen.heading("Numbered names", "Bulk profiles")
+        screen.note("Example: Team-01, Team-02, Team-03. Type Q in a number field to go back.")
         while True:
-            line = input()
-            if line.strip() == ".":
-                return device_names(lines) if any(s.strip() for s in lines) else []
-            lines.append(line)
-    screen.heading("Read a names file")
-    path = input("UTF-8 text file, one name per line (blank to go back) > ").strip()
-    return names_from_file(path.strip('"')) if path else []
+            prefix = input("\n  Name prefix (blank to go back) > ").strip()
+            if not prefix:
+                return []
+            try:
+                label(prefix)
+            except ValueError as exc:
+                screen.note(str(exc), "33")
+                continue
+            count = number_field(
+                screen, f"Number of devices (1–{MAX_DEVICES})", maximum=MAX_DEVICES
+            )
+            if count is None:
+                return []
+            start = number_field(screen, "First number [1]", default="1")
+            if start is None:
+                return []
+            try:
+                return numbered_names(prefix, count, start)
+            except ValueError as exc:
+                screen.note(str(exc), "33")
+    if mode == 1:
+        screen.heading("Paste device names", "Bulk profiles")
+        screen.note("One name per line. Finish with a single dot on its own line.")
+        while True:
+            lines = []
+            while True:
+                line = input()
+                if line.strip() == ".":
+                    break
+                lines.append(line)
+            if not any(s.strip() for s in lines):
+                return []
+            try:
+                return device_names(lines)
+            except ValueError as exc:
+                screen.note(f"{exc}\nPaste your corrected list, then enter a single dot.", "33")
+    screen.heading("Read a names file", "Bulk profiles")
+    screen.note("Use a UTF-8 text file with one device name per line.")
+    while True:
+        path = input("\n  File path (blank to go back) > ").strip()
+        if not path:
+            return []
+        if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
+            path = path[1:-1]
+        try:
+            return names_from_file(path)
+        except (OSError, ValueError) as exc:
+            screen.note(str(exc), "33")
+
+
+def confirm_batch(screen, names):
+    preview = ", ".join(names[:3])
+    if len(names) > 3:
+        preview += f"  (+{len(names) - 3} more)"
+    while True:
+        count = len(names)
+        noun = "device name" if count == 1 else "device names"
+        choice = screen.choose(
+            f"Review {count} {noun}",
+            ["Create profiles [Y]", "View all names", "Cancel [N]"],
+            preview + "\nExisting device names reopen their profiles on this computer.",
+            section="Bulk profiles",
+            initial=2,
+            shortcuts={"y": 0, "n": 2},
+        )
+        if choice != 1:
+            return choice == 0
+        view = screen.choose("Names in this batch", names, searchable=True, section="Bulk profiles")
+        if view is not None:
+            screen.choose("Device name", ["Back"], names[view], section="Bulk profiles")
+
+
+def inspect_results(screen, names, completed):
+    statuses = []
+    for name in names:
+        row = completed.get(name)
+        if row is None:
+            statuses.append("Not attempted")
+        elif not row.path:
+            statuses.append("Failed")
+        else:
+            statuses.append("Reopened" if row.reopened else "Created")
+    cursor = ListCursor()
+    while True:
+        index = screen.choose(
+            "Device results",
+            names,
+            searchable=True,
+            section="Bulk profiles",
+            hints=statuses,
+            cursor=cursor,
+        )
+        if index is None:
+            return
+        name = names[index]
+        row = completed.get(name)
+        detail = (
+            (row.error or str(row.path)) if row else "You can retry this device from Batch results."
+        )
+        screen.choose(name, ["Back"], statuses[index] + "\n" + detail, section="Bulk profiles")
+
+
+def batch_results(screen, perform, names):
+    completed = {}
+    requested = {name.casefold(): name for name in names}
+    remaining = names
+    while True:
+        screen.heading("Creating profiles", "Bulk profiles")
+        screen.note("Connecting to the servers…")
+        try:
+            result = perform("share-batch", devices=remaining, progress=screen.progress)
+        finally:
+            if screen.ansi:
+                print()
+        completed.update((requested[row.name.casefold()], row) for row in result.rows)
+        pending = [name for name in names if name not in completed]
+        rows = [completed[name] for name in names if name in completed]
+        remaining = [name for name in names if name not in completed or not completed[name].path]
+        ready = [row.path for row in rows if row.path]
+        folder = None
+        if ready:
+            folder = ready[0].parent if len(names) == 1 else ready[0].parent.parent
+        description = BatchResult(rows, pending).summary().replace("   ", " · ")
+        if folder:
+            description += "\n" + str(folder)
+        actions = ["View device results"]
+        if folder:
+            actions.append("Open profiles folder [O]")
+        if remaining:
+            actions.append(f"Retry unfinished devices ({len(remaining)})")
+        actions.append("Back")
+        while True:
+            choice = screen.choose(
+                "Batch results",
+                actions,
+                description,
+                section="Bulk profiles",
+                initial=0 if remaining else len(actions) - 1,
+                shortcuts={"o": 1} if folder else None,
+            )
+            if choice is None or choice == len(actions) - 1:
+                return
+            if choice == 0:
+                inspect_results(screen, names, completed)
+            elif folder and choice == 1:
+                open_folder(folder)
+            else:
+                break
 
 
 def run(perform, saved=None):
     saved = {} if saved is None else saved
     setup_defaults = dict(saved)
-    first_time = not saved
+    focus = 0 if saved else 4
     with terminal_display() as ansi:
         screen = Screen(ansi)
         while True:
+            if saved.get("a") and saved.get("b"):
+                a, b = (saved[k].rsplit("@", 1)[-1] for k in ("a", "b"))
+                context = f"Saved servers   A · {a}     B · {b}"
+            else:
+                context = "Start with server setup. Have both logins ready."
             action = screen.choose(
                 "Your VPN",
                 [
@@ -214,75 +285,43 @@ def run(perform, saved=None):
                     "Create profiles in bulk",
                     "Set up my VPN on two servers",
                 ],
-                "First time? Choose 5 to set up your two servers."
-                if first_time
-                else "Manage your devices or check a server pair.",
+                context,
                 back="Quit",
-                initial=4 if first_time else 0,
+                initial=focus,
+                section="Home",
+                groups={0: "Device access", 4: "Servers"},
+                hints=[
+                    "One phone or computer",
+                    "Find a device by name",
+                    "Disconnect a device",
+                    "Issue a profile per device",
+                    "Install or check your VPN",
+                ],
             )
             if action is None:
                 return
+            focus = action
             try:
                 if action == 4:
                     if setup(screen, perform, setup_defaults):
-                        first_time = False
-                    continue
-                if action == 3:
+                        focus = 0
+                elif action == 3:
                     names = batch_input(screen)
-                    if not names:
-                        continue
-                    screen.heading(f"Review {len(names)} device names")
-                    print(*names, sep="\n")
-                    print("\nExisting names will reopen their profiles on the issuing computer.")
-                    if input("Issue these profiles? [y/N] > ").strip().lower() not in ("y", "yes"):
-                        continue
-
-                    def progress(index, total, name):
-                        print(f"[{index}/{total}] {name}", flush=True)
-
-                    print("Connecting over SSH…", flush=True)
-                    result = perform("share-batch", devices=names, progress=progress)
-                    show_files(screen, "share-batch", result)
-                    continue
-                if action == 0:
-                    screen.heading("Create or reopen a profile")
-                    name = input("Device name, e.g. Alex Phone (blank to go back) > ").strip()
-                    if not name:
-                        continue
-                    name = label(name)
+                    if names and confirm_batch(screen, names):
+                        batch_results(screen, perform, names)
+                elif action == 0:
+                    create_one(screen, perform)
                 else:
-                    print("Loading active devices from B…", flush=True)
-                    devices = perform("users")
-                    if not devices:
-                        input("No active guest devices. Press Enter to return. ")
-                        continue
-                    title = (
-                        "Choose a device to revoke" if action == 2 else "Choose a profile to reopen"
-                    )
-                    selected = screen.choose(title, devices, searchable=True)
-                    if selected is None:
-                        continue
-                    name = devices[selected]
-                if action == 2:
-                    choice = screen.choose(
-                        f"Revoke access for {name}?",
-                        ["Keep access", "Revoke access"],
-                        "All copies of this profile will stop working.",
-                    )
-                    if choice == 1:
-                        print_result("revoke", perform("revoke", device=name), name)
-                        input("Press Enter to return. ")
-                else:
-                    print("Connecting over SSH…", flush=True)
-                    show_files(screen, "share", perform("share", device=name))
+                    browse_devices(screen, perform, revoke=action == 2)
             except KeyboardInterrupt:
                 if action == 4:
-                    print("\nSetup interrupted. Choose Set up my VPN on two servers to continue.")
+                    message = "Setup interrupted. Choose Set up my VPN on two servers to continue."
                 elif action == 3:
-                    print("\nInterrupted. You can rerun a batch to reopen completed profiles.")
+                    message = "Interrupted. You can rerun a batch to reopen completed profiles."
                 else:
-                    print("\nCancelled.")
-                input("Press Enter to return. ")
+                    message = "Cancelled."
+                screen.note("\n" + message, "33")
+                input("  Press Enter to return. ")
             except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-                print(f"\nError: {exc}")
-                input("Press Enter to return. ")
+                screen.note(f"\nError: {exc}", "31;1")
+                input("  Press Enter to return. ")

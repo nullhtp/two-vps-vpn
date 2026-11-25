@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,9 @@ import cli
 from controller import local_lock, prepare_state
 from guest_node import config
 from guests import device_names, names_from_file, numbered_names
+from guests import BatchResult, ProfileResult
 from plan import pair_id
+from terminal_ui import ListCursor, Screen, width
 from transport import Host
 
 
@@ -182,11 +185,11 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(self.remote.peers["team-01"]["public"], "another-issuer")
 
     def test_tui_paste_preview_cancel_and_confirm(self):
-        keys = iter(["4", "2", "4", "2", "q"])
-        lines = iter(["alpha", "beta", ".", "n", "alpha", "beta", "ALPHA", ".", "y", ""])
+        keys = iter(["4", "2", "n", "4", "2", "y", "\r", "q"])
+        lines = iter(["alpha", "beta", ".", "alpha", "beta", "ALPHA", "."])
         output = io.StringIO()
         with (
-            patch("access_tui.read_key", side_effect=lambda: next(keys)),
+            patch("terminal_ui.read_key", side_effect=lambda: next(keys)),
             patch("builtins.input", side_effect=lambda *a: next(lines)),
             patch("access_tui.terminal_display", return_value=nullcontext(True)),
             patch.object(sys.stdin, "isatty", return_value=True),
@@ -209,8 +212,7 @@ class AccessTest(unittest.TestCase):
 
     def test_search_and_default_revoke_confirmation(self):
         with (
-            patch("access_tui.read_key", side_effect=["/", "\r"]),
-            patch("builtins.input", return_value="TWO"),
+            patch("terminal_ui.read_key", side_effect=["/", "T", "W", "O", "\r"]),
             redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(
@@ -219,11 +221,92 @@ class AccessTest(unittest.TestCase):
         api = Mock(return_value=["Two"])
         with (
             patch("access_tui.terminal_display", return_value=nullcontext(True)),
-            patch("access_tui.read_key", side_effect=["3", "\r", "\r", "q"]),
+            patch("terminal_ui.read_key", side_effect=["3", "\r", "\r", "q", "q"]),
             redirect_stdout(io.StringIO()),
         ):
             access_tui.run(api)
         api.assert_called_once_with("users")
+
+    def test_search_retains_unicode_query_and_plain_terminal_accepts_numbers(self):
+        devices = ["Bob", "Ира Phone", "Ира Tablet", "Queen"]
+        cursor = ListCursor()
+        with (
+            patch(
+                "terminal_ui.read_key",
+                side_effect=["/", "и", "р", "ы", "\b", "а", "down", "\r", "\x1b", "/", "q", "\r"],
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                Screen(True).choose("Devices", devices, searchable=True, cursor=cursor), 2
+            )
+            self.assertEqual((cursor.item, cursor.query), (2, "ира"))
+            self.assertEqual(
+                Screen(True).choose("Devices", devices, searchable=True, cursor=cursor), 3
+            )
+        out = io.StringIO()
+        with patch("builtins.input", side_effect=["/tablet", "1"]), redirect_stdout(out):
+            self.assertEqual(Screen(False).choose("Devices", devices, searchable=True), 2)
+        self.assertNotIn("\x1b", out.getvalue())
+
+    def test_resized_menu_fits_display_cells_and_keeps_selection_visible_without_color(self):
+        # 48 full-width characters can legally be a single device name.
+        devices = ["Device " + str(i) for i in range(19)] + ["東" * 48]
+        for cols, rows in ((82, 24), (35, 12), (24, 8), (19, 5)):
+            out = io.StringIO()
+            with (
+                self.subTest(cols=cols, rows=rows),
+                patch.dict(os.environ, {"NO_COLOR": "1"}),
+                patch(
+                    "terminal_ui.shutil.get_terminal_size",
+                    return_value=os.terminal_size((cols, rows)),
+                ),
+                patch("terminal_ui.read_key", side_effect=["end", "resize", "\r"]),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(Screen(True).choose("Devices", devices, searchable=True), 19)
+                for frame in out.getvalue().split("\x1b[H")[1:]:
+                    lines = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", frame).splitlines()
+                    self.assertLessEqual(len(lines), rows)
+                    self.assertLess(max(map(width, lines)), cols)
+                    self.assertTrue(any("›" in line for line in lines))
+                    self.assertNotIn("\x1b[1;7m", frame)
+                self.assertIn("東", out.getvalue())
+
+    def test_retry_only_unfinished_devices_even_if_server_capitalizes_a_name(self):
+        names = ["phone", "Tablet", "Laptop"]
+        requests = []
+        place = self.folder / "profiles"
+
+        def perform(command, devices, progress):
+            self.assertEqual(command, "share-batch")
+            requests.append(devices)
+            if len(requests) == 1:
+                return BatchResult(
+                    [
+                        ProfileResult("Phone", place / "Phone/VPN.conf", True),
+                        ProfileResult("Tablet", error="Connection lost"),
+                    ],
+                    ["Laptop"],
+                )
+            return BatchResult(
+                [ProfileResult(name, place / name / "VPN.conf") for name in devices], []
+            )
+
+        out = io.StringIO()
+        with patch("terminal_ui.read_key", side_effect=["3", "\r"]), redirect_stdout(out):
+            access_tui.batch_results(Screen(True), perform, names)
+        self.assertEqual(requests, [names, ["Tablet", "Laptop"]])
+        self.assertIn("Retry unfinished devices (2)", out.getvalue())
+        self.assertIn("Created 2 · Reopened 1 · Failed 0 · Not attempted 0", out.getvalue())
+
+    def test_bulk_form_reprompts_only_the_invalid_number(self):
+        with (
+            patch("terminal_ui.read_key", return_value="1"),
+            patch("builtins.input", side_effect=["Team", "0", "two", "2", ""]),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(access_tui.batch_input(Screen(True)), ["Team-01", "Team-02"])
 
     def test_portable_lock_and_ssh_options(self):
         prepare_state(self.state)
@@ -313,8 +396,8 @@ class AccessTest(unittest.TestCase):
             os.write(master, b"2")
             wait_for(b"Finish with a single dot")
             os.write(master, b"One\rTwo\r.\r")
-            wait_for(b"Issue these profiles?")
-            os.write(master, b"n\r")
+            wait_for(b"Create profiles [Y]")
+            os.write(master, b"n")
             wait_for(b"Esc/Q Quit")
             os.write(master, b"q")
             self.assertEqual(child.wait(timeout=5), 0)

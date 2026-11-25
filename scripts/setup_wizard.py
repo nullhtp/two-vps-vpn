@@ -32,14 +32,18 @@ def endpoint(text):
 
 
 def server_fields(screen, role, saved, other=None):
-    title = "1 of 2  •  Server in Russia" if role == "a" else "2 of 2  •  Server outside Russia"
-    screen.heading(title)
-    print(
-        "This is where your phone or computer connects."
-        if role == "a"
-        else "This is where the VPN runs. International sites see this server."
+    entry = role == "a"
+    screen.heading(
+        "Server in Russia" if entry else "Server outside Russia",
+        "Server setup",
+        "1 of 3" if entry else "2 of 3",
     )
-    print("Copy the IP and login from the server details in your provider's panel.")
+    screen.note(
+        "Your phone or computer connects here. Russian sites see this server."
+        if entry
+        else "Your VPN runs here. Other sites see this server."
+    )
+    screen.note("Copy the IP and login from your provider's panel.")
     user, _, address = (saved.get(role) or "").rpartition("@")
     try:
         default, _ = endpoint(address)
@@ -50,7 +54,7 @@ def server_fields(screen, role, saved, other=None):
         default += f":{port}"
     while True:
         hint = f" [{default}]" if default else ""
-        entered = input(f"Server IP{hint} (Q to go back) > ").strip()
+        entered = input(f"\n  Server IP{hint} (Q to go back) > ").strip()
         if entered.lower() == "q":
             return None
         try:
@@ -59,17 +63,22 @@ def server_fields(screen, role, saved, other=None):
                 raise ValueError(
                     "Enter the other server's IP. The two servers need different addresses."
                 )
-            break
         except ValueError as exc:
-            print(exc)
-    while True:
-        account = input(f"Login [{user or 'root'}] > ").strip() or user or "root"
-        if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", account):
-            fields = {role: f"{account}@{ip}", role + "_port": port}
-            if role == "a":
-                fields["a_v4"] = ip
-            return fields
-        print("Enter the login name from the provider, for example root or ubuntu.")
+            screen.note(str(exc), "33")
+            continue
+        default = ip if port == 22 else f"{ip}:{port}"
+        while True:
+            account = (
+                input(f"  Login [{user or 'root'}] (/back to edit IP) > ").strip() or user or "root"
+            )
+            if account == "/back":
+                break
+            if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", account):
+                fields = {role: f"{account}@{ip}", role + "_port": port}
+                if entry:
+                    fields["a_v4"] = ip
+                return fields
+            screen.note("Enter the login name from the provider, for example root or ubuntu.", "33")
 
 
 def firewall_help(p):
@@ -85,74 +94,96 @@ def firewall_help(p):
     )
 
 
-def setup(screen, perform, saved):
-    entry = server_fields(screen, "a", saved)
-    if not entry:
-        return False
-    exit_server = server_fields(screen, "b", saved, entry["a_v4"])
-    if not exit_server:
-        return False
-    saved.update({**entry, **exit_server})
-    print("\nThe terminal will ask for each server's password when needed. Typing stays hidden.")
-    print(
-        "On a first login, compare the SSH fingerprint with your provider's panel before typing yes."
+def review_servers(screen, p, state):
+    action, summary = {
+        "new": ("Install my VPN", "Both servers are ready for setup."),
+        "resume": ("Continue setup", "A previous setup can be continued."),
+        "ready": ("Check my VPN and open profiles", "Your VPN is already installed."),
+        "existing": ("Check existing VPN", "A VPN is already installed on this pair."),
+    }[state]
+    description = (
+        f"{summary}\nA · Device entry and Russian sites → {p['a4']}\nB · Other sites → {p['b4']}"
     )
-    print("If your login needs administrator rights, enter its password again when prompted.")
-
-    def review(p, state):
-        action = {
-            "new": "Install my VPN",
-            "resume": "Continue setup",
-            "ready": "Check my VPN and open profiles",
-            "existing": "Check existing VPN",
-        }[state]
-        summary = {
-            "new": "Both servers are ready for setup.",
-            "resume": "A previous setup can be continued.",
-            "ready": "Your VPN is already installed.",
-            "existing": "A VPN is already installed on this pair.",
-        }[state]
-        description = (
-            f"{summary}\nDevices connect to {p['a4']}. Russian destinations use {p['a4']}.\n"
-            f"Other destinations use {p['b4']}."
+    if state in ("new", "resume"):
+        description += "\nSetup will install the VPN on both servers and test both connections."
+    elif state == "ready":
+        description += "\nDisconnect any other device using this owner profile before testing."
+    while True:
+        selection = screen.choose(
+            "Review your servers",
+            [action, "Edit server details", "Show ports for my provider"],
+            description,
+            section="Server setup",
+            step="3 of 3",
         )
-        if state in ("new", "resume"):
-            description += (
-                "\nSetup installs and starts the VPN on both servers, then tests your connection."
-            )
-        if state == "ready":
-            description += (
-                "\nFor the check, disconnect any other device using this same owner profile."
-            )
-        while True:
-            selection = screen.choose(
-                "Review your servers",
-                [action, "Go back", "Show ports for my provider"],
-                description,
-            )
-            if selection != 2:
-                return selection == 0
-            screen.heading("Provider firewall settings")
-            firewall_help(p)
-            input("Press Enter to return to the review. ")
+        if selection != 2:
+            return selection
+        screen.heading("Provider firewall settings", "Server setup")
+        firewall_help(p)
+        input("  Press Enter to return to the review. ")
 
-    result = perform("setup", connection={**entry, **exit_server}, review=review)
-    if result is None:
-        return False
-    screen.heading("Your VPN")
+
+def setup(screen, perform, saved):
+    while True:
+        entry = server_fields(screen, "a", saved)
+        if not entry:
+            return False
+        saved.update(entry)
+        exit_server = server_fields(screen, "b", saved, entry["a_v4"])
+        if not exit_server:
+            continue
+        saved.update(exit_server)
+        screen.heading("Sign in to your servers", "Server setup", "2 of 3")
+        screen.note("The terminal asks for each password when needed. Typing stays hidden.")
+        screen.note(
+            "On a first login, compare the SSH fingerprint with your provider's panel before typing yes."
+        )
+        screen.note(
+            "If your login needs administrator rights, enter its password again when prompted."
+        )
+        edit = False
+
+        def review(p, state):
+            nonlocal edit
+            selection = review_servers(screen, p, state)
+            edit = selection == 1
+            if selection == 0:
+                title = "Setting up your VPN" if state in ("new", "resume") else "Checking your VPN"
+                screen.heading(title, "Server setup", "3 of 3")
+                return True
+            return False
+
+        result = perform("setup", connection={**entry, **exit_server}, review=review)
+        if edit:
+            continue
+        if result is None:
+            return False
+        break
     if result.profiles:
-        print("Both VPN connections passed the internet test.")
-        print("For AmneziaVPN, import this file using + > Import from file:")
-        print(result.profiles / "A-AmneziaVPN.conf")
-        print(
-            "For a network that blocks UDP, import the link from A-Xray.txt into an Xray-compatible app."
+        description = (
+            "Both VPN connections passed the internet test.\n"
+            "AmneziaVPN · Import A-AmneziaVPN.conf with + → Import from file.\n"
+            "Xray · Import the link in A-Xray.txt if your network blocks UDP.\n"
+            + str(result.profiles)
         )
-        if input("O Open profiles folder   Enter Back > ").strip().lower() == "o":
+        while (
+            screen.choose(
+                "Your VPN is ready",
+                ["Open profiles folder [O]", "Back"],
+                description,
+                section="Server setup",
+                initial=1,
+                shortcuts={"o": 0},
+            )
+            == 0
+        ):
             open_folder(result.profiles)
     else:
-        print(
-            "Both servers passed their health checks. Your existing device profiles are still in use."
+        screen.choose(
+            "VPN checked",
+            ["Back"],
+            "Both servers passed their health checks. Your existing device profiles are still in use.\n"
+            "To add a phone or computer, choose Create or reopen a profile in the main menu.",
+            section="Server setup",
         )
-        print("For a new phone or computer, choose Create or reopen a profile in the main menu.")
-        input("Press Enter to return. ")
     return True
