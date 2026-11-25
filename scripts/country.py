@@ -98,7 +98,7 @@ def update():
             if download.stdout != "404":
                 download.check_returncode()
         else:
-            raise RuntimeError("У DB-IP пока нет базы за текущий и предыдущий месяц")
+            raise RuntimeError("Country data is unavailable for this month and last month.")
         build(archive, candidate, month)
         if (
             subprocess.run(

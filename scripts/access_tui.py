@@ -9,6 +9,7 @@ import sys
 from controller import open_folder
 from guest_node import label
 from guests import device_names, names_from_file, numbered_names, print_result
+from setup_wizard import setup
 
 
 @contextmanager
@@ -95,8 +96,8 @@ class Screen:
         width = shutil.get_terminal_size().columns or 80
         print("─" * min(60, max(1, width - 2)))
 
-    def choose(self, title, items, description="", searchable=False, back="Back"):
-        index, query = 0, ""
+    def choose(self, title, items, description="", searchable=False, back="Back", initial=0):
+        index, query = initial, ""
         while True:
             visible = [i for i, item in enumerate(items) if query.casefold() in item.casefold()]
             size = shutil.get_terminal_size()
@@ -146,7 +147,7 @@ class Screen:
                     "end": len(visible),
                 }
                 index = max(0, min(len(visible) - 1, index + move[key]))
-            elif key in ("\r", "\n") and visible:
+            elif (key in ("\r", "\n") or not self.ansi and not key) and visible:
                 return visible[index]
             elif key.isdecimal() and (not self.ansi or len(visible) <= 9):
                 if 1 <= int(key) <= len(visible):
@@ -197,24 +198,34 @@ def batch_input(screen):
     return names_from_file(path.strip('"')) if path else []
 
 
-def run(perform):
+def run(perform, saved=None):
+    saved = {} if saved is None else saved
+    first_time = not saved
     with terminal_display() as ansi:
         screen = Screen(ansi)
         while True:
             action = screen.choose(
-                "Guest devices",
+                "Your VPN",
                 [
                     "Create or reopen a profile",
                     "Browse active devices",
                     "Revoke access",
                     "Create profiles in bulk",
+                    "Set up my VPN on two servers",
                 ],
-                "AmneziaWG 3.1",
+                "First time? Choose 5 to set up your two servers."
+                if first_time
+                else "Manage your devices or check a server pair.",
                 back="Quit",
+                initial=4 if first_time else 0,
             )
             if action is None:
                 return
             try:
+                if action == 4:
+                    if setup(screen, perform, saved):
+                        first_time = False
+                    continue
                 if action == 3:
                     names = batch_input(screen)
                     if not names:

@@ -14,6 +14,8 @@ import tarfile
 import tempfile
 import time
 
+from ssh_channel import DEPLOY
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -78,6 +80,18 @@ class Host:
             + "; fi",
         ]
 
+    def use_jump(self, via):
+        print("Direct SSH to A is unavailable. Connecting through B.", flush=True)
+        if self.multiplex:
+            jump = shlex.join([*via.ssh, "-W", "[%h]:%p", via.name])
+            self.ssh.extend(["-o", "ProxyCommand=" + jump])
+        else:
+            user, at, host = via.name.rpartition("@")
+            if ":" in host and not host.startswith("["):
+                host = "[" + host + "]"
+            target = user + at + host + (f":{via.port}" if via.port else "")
+            self.ssh.extend(["-J", target])
+
     def execute(self, shell, data, retry_read=False, via=None):
         kw = {"input": data} if isinstance(data, bytes) else {"stdin": data}
         if retry_read:
@@ -89,19 +103,7 @@ class Host:
                 message = errors.read()
             if result.returncode == 255 and network_failure(message):
                 if via:
-                    print(
-                        "Direct SSH to A is unavailable. Connecting through B.",
-                        flush=True,
-                    )
-                    if self.multiplex:
-                        jump = shlex.join([*via.ssh, "-W", "[%h]:%p", via.name])
-                        self.ssh.extend(["-o", "ProxyCommand=" + jump])
-                    else:
-                        user, at, host = via.name.rpartition("@")
-                        if ":" in host and not host.startswith("["):
-                            host = "[" + host + "]"
-                        target = user + at + host + (f":{via.port}" if via.port else "")
-                        self.ssh.extend(["-J", target])
+                    self.use_jump(via)
                 else:
                     time.sleep(2)
                 result = subprocess.run(self.command(shell), stdout=subprocess.PIPE, **kw)
@@ -134,17 +136,15 @@ class Host:
                 not select.select([proc.stdout], [], [], 15)[0]
                 or proc.stdout.readline().strip() != b"READY"
             ):
-                raise RuntimeError("B: не удалось начать проверку входящего IPv6")
+                raise RuntimeError("Server B could not start the IPv6 connection check.")
             yield
             if (
                 not select.select([proc.stdout], [], [], 6)[0]
                 or proc.stdout.readline().strip() != b"MATCH"
             ):
-                raise RuntimeError(
-                    "B: не обнаружен трафик " + protocol.upper() + " от IPv6 сервера A"
-                )
+                raise RuntimeError("B did not receive " + protocol.upper() + " from A over IPv6")
             print(
-                f'B принял {protocol.upper()} с {plan["a6"]} на [{plan["b6"]}]:{plan["b" + protocol]}',
+                f'B received {protocol.upper()} from {plan["a6"]} to [{plan["b6"]}]:{plan["b" + protocol]}',
                 flush=True,
             )
         finally:
@@ -173,12 +173,14 @@ class Host:
                     json.dumps({"action": action, "deployment": d, "peer": peer}).encode(),
                 )
             tmp.seek(0)
-            cmd = 'set -eu; umask 077; d=$(mktemp -d /var/tmp/two-vps.XXXXXXXX); trap \'rm -rf -- "$d"\' EXIT; tar -xzf - -C "$d"; python3 "$d/node.py"'
-            out = self.execute(cmd, tmp)
+            out = self.deploy_bundle(tmp)
         lines = [x for x in out.splitlines() if x.startswith(b"TVPN ")]
         if len(lines) != 1:
-            raise RuntimeError(self.role + ": отсутствует ответ установщика")
+            raise RuntimeError(self.role + ": the installer did not return its result")
         return json.loads(lines[0][5:])
+
+    def deploy_bundle(self, bundle):
+        return self.execute(DEPLOY, bundle)
 
     def close(self):
         if not self.multiplex:

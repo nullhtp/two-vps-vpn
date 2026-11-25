@@ -94,7 +94,7 @@ def network(changes, p, role):
         ).returncode
         == 0
     ):
-        raise RuntimeError("Таблица nft two_vps_vpn уже используется")
+        raise RuntimeError("The two_vps_vpn firewall table is already in use.")
     batch = (ETC / "firewall.nft").read_bytes()
     if role == "B":
         batch += b"\n" + (ETC / "ru.nft").read_bytes()
@@ -148,7 +148,7 @@ def network(changes, p, role):
                 break
             time.sleep(0.2)
         else:
-            raise RuntimeError("A: IPv6 не прошёл проверку уникальности адреса")
+            raise RuntimeError("Server A's IPv6 address failed duplicate address detection.")
     if role == "A" and p["add_peer_route"]:
         if p["gateway"] and p["add_v6"]:
             gateway_route = subprocess.run(

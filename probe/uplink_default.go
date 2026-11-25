@@ -1,3 +1,5 @@
+//go:build linux || windows
+
 package main
 
 import (
@@ -7,5 +9,5 @@ import (
 )
 
 func physicalBind(name string) (conn.Bind, error) {
-	return nil, errors.New("выбор физического интерфейса поддерживается на macOS")
+	return nil, errors.New("selecting a physical interface is supported on macOS")
 }

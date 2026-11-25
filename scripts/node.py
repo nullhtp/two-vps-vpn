@@ -127,7 +127,7 @@ def owner(d):
     path = BASE / "deployment.json"
     if not path.is_file() or json.loads(path.read_text()) != d:
         raise RuntimeError(
-            "Владелец установки или сохранённый план отличается. Проверьте ./vpn status."
+            "This installation belongs to another pair or has a different plan. Check its status."
         )
 
 
@@ -165,7 +165,7 @@ def prepare(d):
             hashlib.sha256(source.read_bytes()).digest()
             != hashlib.sha256(path.read_bytes()).digest()
         ):
-            raise RuntimeError("Другая версия программы уже установлена: " + name)
+            raise RuntimeError("A different version is already installed: " + name)
     for name in ("network.py", "country.py"):
         atomic(BASE / name, (HERE / name).read_bytes(), 0o700)
     if d["role"] == "A":
@@ -187,7 +187,7 @@ def prepare(d):
             account = pwd.getpwnam("tvpn-xray")
             atomic(uid, str(account.pw_uid))
         if not uid.is_file() or uid.read_text() != str(account.pw_uid):
-            raise RuntimeError("Учётная запись tvpn-xray принадлежит другой установке")
+            raise RuntimeError("The tvpn-xray account belongs to another installation.")
     identity = ETC / "identity.json"
     awg = BASE / "bin/awg"
     if not identity.is_file():
@@ -284,7 +284,7 @@ def setup(d, peer):
         old = BASE / "units" / name
         dest = SYSTEM / name
         if dest.exists() and (not old.is_file() or dest.read_bytes() != old.read_bytes()):
-            raise RuntimeError("Чужая или изменённая служба: " + name)
+            raise RuntimeError("This service belongs to another installation or was edited: " + name)
         atomic(old, content, 0o600)
     run("systemd-analyze", "verify", *[BASE / "units" / n for n in files])
     for name in files:
@@ -309,7 +309,7 @@ def stop(d, archive):
             not (BASE / "units" / name).is_file()
             or dest.read_bytes() != (BASE / "units" / name).read_bytes()
         ):
-            raise RuntimeError("Служба была изменена вручную: " + name)
+            raise RuntimeError("This service was edited manually: " + name)
     for name in reversed(starters(d["role"])):
         if (SYSTEM / name).is_file():
             run("systemctl", "disable", "--now", name)
@@ -342,7 +342,7 @@ def main():
         os.geteuid() != 0
         or d["plan"][d["role"].lower() + "_machine"] != Path("/etc/machine-id").read_text().strip()
     ):
-        raise RuntimeError("SSH ведёт на другой узел либо нет прав root")
+        raise RuntimeError("The server identity changed or the login has no administrator rights.")
     if action == "prepare":
         return prepare(d)
     owner(d)
@@ -363,7 +363,7 @@ def main():
             k: s[k] for k in ("public", "psk", "header", "uuid", "sid", "path", "reality_public")
         }
     else:
-        raise ValueError("Неизвестное действие")
+        raise ValueError("Unknown installer action.")
 
 
 if __name__ == "__main__":
@@ -372,5 +372,5 @@ if __name__ == "__main__":
         try:
             print("TVPN " + json.dumps(main() or {}))
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
-            print("Ошибка на VPS:", str(exc), file=sys.stderr)
+            print("Server error:", str(exc), file=sys.stderr)
             sys.exit(1)

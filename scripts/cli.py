@@ -8,13 +8,15 @@ import subprocess
 import sys
 import tempfile
 
-from assets import ROOT, ensure
-from controller import local_lock, prepare_state, state_directory
+from assets import ROOT, ensure, local_binary
+from controller import local_lock, make_private_subdir, prepare_state, state_directory
 from guest_node import label
 from guests import GuestAccess, device_names, names_from_file, numbered_names, print_result
+from login_session import LoginSession
 from plan import choose, fresh, legacy, pair_id
 from profiles import active_amnezia, active_mac, amnezia, export, private, xray, mac_uplink
 from transport import Host
+from setup_wizard import SetupResult, firewall_help
 
 
 GUEST_COMMANDS = ("access", "share", "share-batch", "users", "revoke")
@@ -22,7 +24,8 @@ GUEST_COMMANDS = ("access", "share", "share-batch", "users", "revoke")
 
 def arguments():
     parser = argparse.ArgumentParser(
-        prog="vpn", description="Two-VPS VPN. Use 'access' to manage guest devices."
+        prog="vpn",
+        description="Two-VPS VPN. Use 'access' to set up your servers and manage devices.",
     )
     parser.add_argument(
         "command",
@@ -82,14 +85,14 @@ def arguments():
 
 def describe(p):
     print(
-        f'Вход A     {p["a4"]}  TCP {p["atcp"]}, UDP {p["audp"]}\n'
-        f'Резерв B   {p["b4"]}  TCP {p["btcp"]}, UDP {p["budp"]}\n'
-        f'Между VPS  {p["a6"]} → {p["b6"]}\n'
-        f'Выход РФ   {p["a4"]}    Другие страны   {p["b4"]}',
+        f'Entry A    {p["a4"]}  TCP {p["atcp"]}, UDP {p["audp"]}\n'
+        f'Backup B   {p["b4"]}  TCP {p["btcp"]}, UDP {p["budp"]}\n'
+        f'A to B     {p["a6"]} → {p["b6"]}\n'
+        f'Russia     {p["a4"]}    Other destinations   {p["b4"]}',
         flush=True,
     )
     if p.get("site"):
-        print("Межсерверный UDP", p["site"], "(только между IPv6 A и B)", flush=True)
+        print("Link UDP", p["site"], "(between A and B over IPv6)", flush=True)
 
 
 def verify_servers(hosts, p, layout, wait=False):
@@ -97,9 +100,9 @@ def verify_servers(hosts, p, layout, wait=False):
         r = h.read("audit.py", "AB"[i], layout, "wait" if wait else "health", json.dumps(p))
         print(
             h.role,
-            "SSH и VPN доступны, последнее рукопожатие",
+            "is online. The two servers last exchanged VPN data",
             r["handshake_age"],
-            "сек. назад",
+            "seconds ago.",
             flush=True,
         )
 
@@ -108,16 +111,16 @@ def verify_clients(hosts, p, layout, args, folder, bins, backup=False):
     active = args.active_interface or active_amnezia()
     if active and (args.ipv6 or backup or platform.system() != "Darwin"):
         raise ValueError(
-            "Для проверки резерва и IPv6 отключите AmneziaVPN на Mac и запустите check без --active-interface"
+            "Disconnect AmneziaVPN on the Mac before testing backup or dual-stack profiles."
         )
     targets = hosts[1].read("audit.py", "B", layout, "dual" if args.ipv6 else "v4", json.dumps(p))
     uplink = mac_uplink()
     if uplink:
-        print("Выход из Mac к серверу:", uplink, flush=True)
+        print("Mac network interface:", uplink, flush=True)
     failures = []
     for role in ["A", "B"] if backup else ["A"]:
         for name, protocol in (("Xray", "tcp"), ("AmneziaWG", "udp")):
-            print("Проверяю", name, "через", role, flush=True)
+            print("Testing", name, "through", role, flush=True)
             try:
                 with hosts[1].observe_ingress(p, protocol) if role == "A" else nullcontext():
                     if protocol == "tcp":
@@ -146,9 +149,10 @@ def install(hosts, p, deps, artifacts):
             if host.role == "B":
                 files.append(artifacts / "xray")
             changed.append(host)
-            print("Подготавливаю", host.role, flush=True)
+            print("Installing software on server", host.role, flush=True)
             identity[host.role] = host.rpc("prepare", deps[host.role], files)
         for host in reversed(hosts):
+            print("Configuring server", host.role, flush=True)
             remote = identity["B" if host.role == "A" else "A"]
             peer = {"site_public": remote["site_public"]}
             if host.role == "A":
@@ -156,9 +160,13 @@ def install(hosts, p, deps, artifacts):
             files = [ROOT / "templates" / (host.role + ".nft"), ROOT / "templates/nginx.conf.in"]
             host.rpc("setup", deps[host.role], files, peer)
         for host in reversed(hosts):
-            print("Включаю службы", host.role, flush=True)
+            print("Starting VPN services on server", host.role, flush=True)
             host.rpc("start", deps[host.role])
-        verify_servers(hosts, p, "new", wait=True)
+        try:
+            verify_servers(hosts, p, "new", wait=True)
+        except (OSError, RuntimeError, subprocess.CalledProcessError):
+            firewall_help(p)
+            raise
         for host in hosts:
             host.rpc("commit", deps[host.role])
         return identity["B"]
@@ -167,12 +175,13 @@ def install(hosts, p, deps, artifacts):
             try:
                 host.rpc("pause", deps[host.role])
             except Exception as exc:
-                print(f"{host.role}: проверьте состояние вручную ({exc})", file=sys.stderr)
+                print(f"{host.role}: check the server status ({exc})", file=sys.stderr)
         raise
 
 
 def execute(args, ask, root, last, hosts, progress=None):
     a, b = hosts
+    guided = args.command == "setup"
     info_b = b.read("discover.py")
     if args.command in ("users", "revoke"):
         access = GuestAccess(b, info_b, root)
@@ -211,9 +220,9 @@ def execute(args, ask, root, last, hosts, progress=None):
         if args.command in ("share", "share-batch"):
             raise RuntimeError("Install the VPN on this server pair before issuing profiles.")
         if args.command in ("status", "check", "rollback"):
-            print("На этой паре установка не найдена.")
+            print("No installation found on this pair.")
             if args.command == "check":
-                raise RuntimeError("Сначала запустите ./vpn")
+                raise RuntimeError("Open VPN Access and choose Set up my VPN on two servers.")
             return
         p = fresh(info_a, info_b, args, ask)
     if args.command in ("share", "share-batch"):
@@ -224,9 +233,29 @@ def execute(args, ask, root, last, hosts, progress=None):
         if args.command == "share":
             return access.issue(args.device, p)
         return access.issue_batch(args.devices, p, progress)
-    describe(p)
+    if guided:
+        complete = all(i["complete"] for i in (info_a, info_b))
+        owner_key = (folder / "device.json").is_file()
+        if layout == "legacy" or complete and not owner_key:
+            state = "existing"
+        elif complete:
+            state = "ready"
+        elif known:
+            if not owner_key:
+                raise ValueError(
+                    "Setup began on another computer. Continue there or restore its private VPN folder."
+                )
+            state = "resume"
+        else:
+            state = "new"
+        if not args.review(p, state):
+            return None
+        private(root / "hosts.json", json.dumps(last))
+        args.command = "status" if state == "existing" else "install"
+    else:
+        describe(p)
     if args.command == "plan":
-        print("Найдена существующая установка." if known else "План новой установки готов.")
+        print("Found an existing installation." if known else "The setup plan is ready.")
         return
     if layout == "legacy":
         for h, info, need in (
@@ -244,10 +273,13 @@ def execute(args, ask, root, last, hosts, progress=None):
         ):
             inactive = [x for x in need if not info["legacy_active"].get(x)]
             if inactive and args.command != "rollback":
-                raise RuntimeError(h.role + ": неактивны " + ", ".join(inactive))
+                raise RuntimeError(h.role + ": inactive services: " + ", ".join(inactive))
     if args.command == "rollback":
-        if not args.yes and ask("Для отключения этой пары напишите ОТКАТ") != "ОТКАТ":
-            raise ValueError("Откат отменён")
+        if not args.yes and ask("Type ROLLBACK to remove the VPN from this pair") not in (
+            "ROLLBACK",
+            "ОТКАТ",
+        ):
+            raise ValueError("Rollback cancelled.")
         if layout == "legacy":
             paths = {
                 "A": "/opt/personal-vpn-relay/rollback.sh",
@@ -281,40 +313,39 @@ def execute(args, ask, root, last, hosts, progress=None):
                 )
                 if not wanted.issubset(info["units"]):
                     raise RuntimeError(
-                        h.role + ": неактивны " + ", ".join(wanted - set(info["units"]))
+                        h.role + ": inactive services: " + ", ".join(wanted - set(info["units"]))
                     )
         verify_servers(hosts, p, layout)
         if layout == "legacy":
-            print("Распознана исходная конфигурация. Используйте уже сохранённые клиентские файлы.")
+            print("The original installation is running. Use your existing device profiles.")
         private(root / "hosts.json", json.dumps(last))
-        return
+        return SetupResult() if guided else None
     profiles = (
         args.profiles_dir.expanduser().resolve() if args.profiles_dir else folder / "profiles"
     )
     if args.command == "check":
         if not (profiles / "A-Xray.txt").is_file():
             raise ValueError(
-                "Укажите --profiles-dir с существующими файлами A-Xray.txt и A-AmneziaVPN.conf"
+                "Set --profiles-dir to the folder containing A-Xray.txt and A-AmneziaVPN.conf."
             )
         verify_servers(hosts, p, layout)
         verify_clients(hosts, p, layout, args, profiles, ensure(root / "cache"), args.backup)
         return
     if args.profiles_dir:
-        raise ValueError(
-            "--profiles-dir используется с check; новые ключи сохраняются в --state-dir"
-        )
-    folder.mkdir(mode=0o700, exist_ok=True)
+        raise ValueError("Use --profiles-dir with check. Setup saves keys under --state-dir.")
+    make_private_subdir(folder)
     keyfile = folder / "device.json"
     if any(flags) and not keyfile.exists():
-        raise ValueError(
-            f"Ключ устройства хранится на прежнем компьютере. Восстановите {keyfile} из резервной копии."
-        )
+        raise ValueError(f"Restore {keyfile} from the computer that started this setup.")
     bins = ensure(root / "cache")
     if not keyfile.is_file():
-        private(keyfile, subprocess.check_output([str(bins / "probe"), "keygen"], text=True))
+        private(
+            keyfile,
+            subprocess.check_output([str(local_binary(bins, "probe")), "keygen"], text=True),
+        )
     client = json.loads(keyfile.read_text())
     if any(d and d["client_public"] != client["public"] for d in flags):
-        raise ValueError("Ключ на Mac отличается от зарегистрированного")
+        raise ValueError("The device key on this computer differs from the registered key.")
     deps = {
         h.role: {
             "format": 1,
@@ -329,12 +360,20 @@ def execute(args, ask, root, last, hosts, progress=None):
     server = b.rpc("export", deps["B"]) if complete else install(hosts, p, deps, bins)
     export(profiles, p, client, server)
     private(root / "hosts.json", json.dumps(last))
-    print("Папка профилей:", profiles, flush=True)
-    if complete:
-        verify_servers(hosts, p, layout)
-    if not args.skip_client_check:
-        verify_clients(hosts, p, layout, args, profiles, bins, args.backup)
-    print("Готово. Для AmneziaVPN импортируйте", profiles / "A-AmneziaVPN.conf", flush=True)
+    print("Profiles saved in", profiles, flush=True)
+    try:
+        if complete:
+            verify_servers(hosts, p, layout)
+        if guided or not args.skip_client_check:
+            verify_clients(hosts, p, layout, args, profiles, bins, args.backup)
+    except (OSError, RuntimeError, subprocess.CalledProcessError):
+        if guided:
+            print("Your profiles are saved. Reopen setup on this computer to repeat the checks.")
+            firewall_help(p)
+        raise
+    if guided:
+        return SetupResult(profiles)
+    print("To connect with AmneziaVPN, import", profiles / "A-AmneziaVPN.conf", flush=True)
 
 
 def main():
@@ -364,12 +403,24 @@ def main():
             )
         from access_tui import run
 
-        def perform(command, device=None, devices=None, progress=None):
+        saved = saved_hosts(root)
+
+        def perform(
+            command, device=None, devices=None, progress=None, connection=None, review=None
+        ):
             action = argparse.Namespace(**vars(args))
             action.command, action.device, action.devices = command, device, devices
-            return run_command(action, root, batch, ask, progress)
+            if command == "setup":
+                for key, value in connection.items():
+                    setattr(action, key, value)
+                action.review = review
+                action.profiles_dir = None
+            result = run_command(action, root, batch, ask, progress)
+            if command == "setup" and result is not None:
+                saved.update(saved_hosts(root))
+            return result
 
-        return run(perform)
+        return run(perform, saved)
     if args.command in ("share", "revoke"):
         args.device = label(args.device or ask("Device name (e.g. Alex Phone)"))
     if args.command == "share-batch":
@@ -396,13 +447,17 @@ def batch_progress(index, total, name):
     print(f"[{index}/{total}] {name}", flush=True)
 
 
-def run_command(args, root, batch, ask, progress):
-    prepare_state(root)
-    last = (
+def saved_hosts(root):
+    return (
         json.loads((root / "hosts.json").read_text(encoding="utf-8"))
         if (root / "hosts.json").is_file()
         else {}
     )
+
+
+def run_command(args, root, batch, ask, progress):
+    prepare_state(root)
+    last = saved_hosts(root)
     names = {
         k: getattr(args, k) or last.get(k) or ask("SSH for " + k.upper() + " (alias or user@host)")
         for k in ("a", "b")
@@ -418,6 +473,16 @@ def run_command(args, root, batch, ask, progress):
         last.get("ssh_config") if all(last.get(k) == names[k] for k in ("a", "b")) else None
     )
     names["ssh_config"] = str(Path(config).expanduser().resolve()) if config else None
+    use_session = (
+        args.command == "setup"
+        or os.name == "nt"
+        and args.command in ("install", "check")
+        or last.get("interactive_login")
+        and all(names[k] == last.get(k) for k in ("a", "b", "a_port", "b_port"))
+    )
+    host_type = LoginSession if use_session else Host
+    if use_session:
+        names["interactive_login"] = True
     with (
         tempfile.TemporaryDirectory(
             prefix="tvpn-", dir=None if os.name == "nt" else "/tmp"
@@ -425,7 +490,7 @@ def run_command(args, root, batch, ask, progress):
         local_lock(root / ".lock"),
     ):
         hosts = [
-            Host(k.upper(), names[k], names[k + "_port"], names["ssh_config"], sockets, batch)
+            host_type(k.upper(), names[k], names[k + "_port"], names["ssh_config"], sockets, batch)
             for k in ("a", "b")
         ]
         try:

@@ -39,7 +39,7 @@ def targets():
         addrs = socket.getaddrinfo(host, 443, family, socket.SOCK_STREAM)
         address = next((r[4][0] for r in addrs if member(r[4][0], fam) == ru), None)
         if not address:
-            raise RuntimeError("Сервис проверки сменил сеть: " + host)
+            raise RuntimeError("The internet test site has changed networks: " + host)
         out.append(
             {
                 "Host": host,
@@ -69,7 +69,7 @@ else:
         if handshake and 0 <= age < 210:
             break
         if time.monotonic() >= limit:
-            raise RuntimeError(role + ": нет свежего рукопожатия между A и B")
+            raise RuntimeError(role + ": no recent VPN handshake between A and B. Check IPv6 and the providers' firewalls.")
         time.sleep(1)
     if role == "B":
         timer = "personal-vpn-geo-refresh.timer" if legacy else "two-vps-country.timer"

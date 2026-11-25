@@ -41,7 +41,9 @@ def choose(host, family, explicit, role):
         for addr, dev in rows:
             if addr == wanted:
                 return addr, dev
-        raise ValueError(f"{role}: the selected IPv{family} address was not found on its interfaces")
+        raise ValueError(
+            f"{role}: the selected IPv{family} address was not found on its interfaces"
+        )
     route = host["selected"][str(family)]
     source = route.get("prefsrc") or route.get("src")
     for addr, dev in rows:
@@ -50,15 +52,21 @@ def choose(host, family, explicit, role):
     if len(rows) == 1:
         return rows[0]
     if not rows:
-        raise ValueError(f"{role}: a provider-assigned public IPv{family} address is required")
-    raise ValueError(f"{role}: multiple IPv{family} addresses found. Specify --{role.lower()}-v{family}")
+        raise ValueError(
+            f"Server {role} needs a public IPv{family}. Ask the provider to assign and enable IPv{family} on server {role}, then reopen setup."
+        )
+    raise ValueError(
+        f"{role}: multiple IPv{family} addresses found. Specify --{role.lower()}-v{family}"
+    )
 
 
 def port(candidates, busy):
     for v in candidates:
         if v not in busy:
             return v
-    raise ValueError("Все порты-кандидаты заняты. Проверьте службы и публикации Docker.")
+    raise ValueError(
+        "All candidate VPN ports are occupied. Check existing services and Docker port mappings."
+    )
 
 
 def pair_id(a, b):
@@ -76,7 +84,9 @@ def legacy(a, b):
         or not b["legacy"]
         or b["legacy"].get("role") != "B"
     ):
-        raise ValueError("Only part of the original installation was found. Check the A/B roles and SSH addresses.")
+        raise ValueError(
+            "Only part of the original installation was found. Check the A/B roles and SSH addresses."
+        )
     p = dict(a["legacy"])
     if p["b6"] not in dict(addresses(b, 6)) or p["a4"] not in dict(addresses(a, 4)):
         raise ValueError("The running relay addresses do not match the selected server pair.")
@@ -88,11 +98,15 @@ def fresh(a, b, args, ask):
     p = {}
     for role, h in (("A", a), ("B", b)):
         if not h["systemd"] or not h["tun"] or h["arch"] != "x86_64":
-            raise ValueError(f"{role}: нужны systemd, /dev/net/tun и x86_64")
+            raise ValueError(
+                f"Server {role} needs a 64-bit Intel/AMD VPS with systemd and TUN. Ask the provider to enable /dev/net/tun."
+            )
         if h["os"].get("ID", "").strip('"') != "ubuntu" or h["os"].get("VERSION_ID", "").strip(
             '"'
         ) not in ("22.04", "24.04"):
-            raise ValueError(f"{role}: этот установщик рассчитан на Ubuntu 22.04 или 24.04")
+            raise ValueError(
+                f"Server {role} needs Ubuntu 22.04 or 24.04. Choose one of these images for a fresh VPS."
+            )
         if (
             h["foreign_dir"]
             or h["foreign_units"]
@@ -101,7 +115,7 @@ def fresh(a, b, args, ask):
             or any(x in h["addresses"] for x in ("tvclient0", "tvsite0"))
         ):
             raise ValueError(
-                f"{role}: имена служб, таблица 21873, правила или интерфейс уже заняты"
+                f"Server {role} already uses a service, interface or routing rule reserved for this VPN."
             )
         for family, routes in h["routes"].items():
             for route in routes:
@@ -111,7 +125,7 @@ def fresh(a, b, args, ask):
                 network = ip.ip_network(dest, strict=False)
                 if any(network.version == x.version and network.overlaps(x) for x in BLOCKS):
                     raise ValueError(
-                        f"{role}: существующий маршрут {dest} пересекается с внутренней сетью VPN"
+                        f"Server {role}: an existing route ({dest}) overlaps the VPN network."
                     )
         nr = role.lower()
         p[nr + "_machine"] = h["machine"]
@@ -119,15 +133,25 @@ def fresh(a, b, args, ask):
     p["b6"], p["bif6"] = choose(b, 6, args.b_v6, "B")
     v6 = args.a_v6
     if not addresses(a, 6) and not v6:
-        v6 = ask("IPv6 сервера A с длиной префикса из панели хостера")
+        v6 = ask(
+            "Server A has no public IPv6 configured. Paste its assigned IPv6 from the provider's network panel (blank if none)"
+        )
+        if not v6:
+            raise ValueError(
+                "Ask the provider to enable public IPv6 on server A and supply its address, prefix length and gateway. Then reopen setup."
+            )
+        if "/" not in v6:
+            ip.IPv6Address(v6)
+            prefix = ask("Copy the IPv6 prefix length for server A from that panel (e.g. 48 or 64)")
+            v6 += "/" + prefix.lstrip("/")
     p["add_v6"] = False
     p["a_prefix"] = 128
     if v6 and str(ip.ip_interface(v6).ip) not in dict(addresses(a, 6)):
         if "/" not in v6:
-            raise ValueError("Для нового IPv6 на A укажите префикс, например /64")
+            raise ValueError("Include the IPv6 prefix assigned to A, e.g. /64.")
         addr = ip.IPv6Interface(v6)
         if addr.ip not in ip.ip_network("2000::/3"):
-            raise ValueError("A: нужен глобальный IPv6 из панели")
+            raise ValueError("Server A needs a public IPv6 address from its provider.")
         p.update(a6=str(addr.ip), aif6=p["aif4"], a_prefix=addr.network.prefixlen, add_v6=True)
     else:
         p["a6"], p["aif6"] = choose(a, 6, v6, "A")
@@ -137,7 +161,9 @@ def fresh(a, b, args, ask):
     )
     gateway = args.a_gateway or selected.get("gateway") or default.get("gateway")
     if not gateway and not default:
-        gateway = ask("IPv6-шлюз сервера A из панели хостера")
+        gateway = ask("Copy the IPv6 gateway for server A from the provider's network panel")
+        if not gateway:
+            raise ValueError("Ask the provider for server A's IPv6 gateway, then reopen setup.")
     p["gateway"] = str(ip.IPv6Address(gateway)) if gateway else ""
     p["add_peer_route"] = (
         p["add_v6"]
@@ -145,15 +171,15 @@ def fresh(a, b, args, ask):
         or (selected.get("prefsrc") or selected.get("src")) != p["a6"]
     )
     if p["a4"] == p["b4"] or p["a6"] == p["b6"]:
-        raise ValueError("У A и B должны быть разные адреса")
+        raise ValueError("Servers A and B must have different addresses.")
     for k in ("aif4", "aif6", "bif4", "bif6"):
         if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", p[k]):
-            raise ValueError("Неподдерживаемое имя сетевого интерфейса")
+            raise ValueError("Unsupported network interface name.")
     p["sni"] = args.sni.lower()
     if len(p["sni"]) > 253 or not all(
         re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", s) for s in p["sni"].split(".")
     ):
-        raise ValueError("SNI должен быть доменным именем")
+        raise ValueError("The REALITY server name must be a domain name.")
     for nr, host in (("a", a), ("b", b)):
         p[nr + "tcp"] = port([443, 8443, 9443, *range(10443, 10463)], host["ports"]["tcp"])
         p[nr + "udp"] = port([1234, 51234, *range(51235, 51255)], host["ports"]["udp"])

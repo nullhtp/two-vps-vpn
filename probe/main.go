@@ -80,7 +80,7 @@ func check(t target, dial dialFunc) error {
 		return err
 	}
 	if resp.StatusCode != 200 || !containsAddress(body, t.Expect) {
-		return fmt.Errorf("%s: HTTP %d, ожидаемый адрес %s отсутствует в ответе", t.Host, resp.StatusCode, t.Expect)
+		return fmt.Errorf("%s: HTTP %d, expected exit address %s is missing from the response", t.Host, resp.StatusCode, t.Expect)
 	}
 	fmt.Printf("%s → %s (HTTPS %d)\n", t.Host, t.Expect, resp.StatusCode)
 	return nil
@@ -108,13 +108,13 @@ func run() error {
 	d := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
 	defer d.Close()
 	if err = d.IpcSet(j.UAPI); err != nil {
-		return errors.New("AmneziaWG отклонил профиль")
+		return errors.New("AmneziaWG could not open the profile")
 	}
 	if err = d.Up(); err != nil {
 		return err
 	}
 	if len(j.Targets) == 0 {
-		return errors.New("не заданы адреса проверки")
+		return errors.New("no internet test sites were specified")
 	}
 	for _, t := range j.Targets {
 		if err := check(t, stack.DialContext); err != nil {

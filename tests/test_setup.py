@@ -1,0 +1,145 @@
+"""First-run setup through the same entry point that the three desktop launchers use."""
+
+from contextlib import nullcontext, redirect_stdout
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import cli
+from setup_wizard import endpoint, server_fields
+from test_install import host
+
+
+class SetupTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name) / "state"
+        self.info = {r: dict(host(r.lower()), owned=None, complete=False) for r in "AB"}
+        self.actions = []
+        self.server_keys = dict(
+            psk="example",
+            header="example",
+            public="server",
+            uuid="example-id",
+            sid="example",
+            reality_public="example",
+            path="/x",
+        )
+
+    def session(self, role, name, port, config, sock, batch):
+        def read(script, *args, **kw):
+            if script == "discover.py":
+                return self.info[role]
+            self.assertEqual(script, "audit.py")
+            return {"handshake_age": 1} if args[2] in ("wait", "health") else []
+
+        def rpc(action, deployment, *args):
+            self.actions.append((role, action))
+            if action == "prepare":
+                self.info[role]["owned"] = deployment
+            if action == "commit":
+                self.info[role]["complete"] = True
+            return {
+                **self.server_keys,
+                "site_public": "site",
+                "site_psk": "site",
+                "site_header": "site",
+            }
+
+        return Mock(role=role, read=read, rpc=rpc, observe_ingress=lambda *a: nullcontext())
+
+    def run_setup(self, accept=True, fail_test=False, reaches_review=True):
+        output = io.StringIO()
+        review = "1" if accept else "2"
+        answers = ["192.0.2.1:2201", "alice", "192.0.2.2", "bob"]
+        if accept:
+            answers.append("")
+        keys = iter(["5", review, "q"] if reaches_review else ["5", "q"])
+        output.isatty = lambda: True
+        with (
+            patch.object(sys, "argv", ["vpn", "access", "--state-dir", str(self.state)]),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch("access_tui.terminal_display", return_value=nullcontext(True)),
+            patch("access_tui.read_key", side_effect=lambda: next(keys)),
+            patch("builtins.input", side_effect=answers),
+            patch("cli.LoginSession", side_effect=self.session),
+            patch("cli.Host", side_effect=AssertionError("setup must support password logins")),
+            patch("cli.ensure", return_value=self.state) as ensure,
+            patch(
+                "cli.subprocess.check_output",
+                return_value='{"public":"test-pub","private":"test-key"}',
+            ) as keygen,
+            patch("cli.mac_uplink", return_value=None),
+            patch("cli.active_amnezia", return_value=None),
+            patch("cli.xray") as xray,
+            patch(
+                "cli.amnezia",
+                side_effect=RuntimeError("test connection failed") if fail_test else None,
+            ) as awg,
+            redirect_stdout(output),
+        ):
+            cli.main()
+        return output.getvalue(), [m.call_count for m in (ensure, keygen, xray, awg)]
+
+    def test_new_pair_then_reopen_after_failed_client_check(self):
+        out, counts = self.run_setup(fail_test=True)
+        self.assertEqual(counts, [1, 1, 1, 1])
+        self.assertIn("repeat the checks", out)
+        self.assertNotIn("Both VPN connections passed", out)
+        for role in "AB":
+            self.assertEqual(
+                [a for r, a in self.actions if r == role], ["prepare", "setup", "start", "commit"]
+            )
+        previous = {p.name: p.read_bytes() for p in self.state.glob("*/profiles/*")}
+        self.assertEqual(len(previous), 6)
+        self.assertNotIn("test-key", out)
+        hosts = json.loads((self.state / "hosts.json").read_text())
+        self.assertEqual(
+            hosts,
+            dict(
+                a="alice@192.0.2.1",
+                b="bob@192.0.2.2",
+                a_port=2201,
+                b_port=22,
+                ssh_config=None,
+                interactive_login=True,
+            ),
+        )
+        self.actions.clear()
+        out, counts = self.run_setup()
+        self.assertEqual(self.actions, [("B", "export")])
+        self.assertEqual(counts, [1, 0, 1, 1])
+        self.assertIn("Both VPN connections passed", out)
+        self.assertEqual(
+            previous, {p.name: p.read_bytes() for p in self.state.glob("*/profiles/*")}
+        )
+
+    def test_cancel_at_review_has_no_install_side_effect(self):
+        out, counts = self.run_setup(accept=False)
+        self.assertIn("Both servers are ready", out)
+        self.assertEqual(counts, [0, 0, 0, 0])
+        self.assertFalse((self.state / "hosts.json").exists())
+        self.assertFalse(list(self.state.rglob("device.json")))
+        self.assertEqual(self.actions, [])
+
+    def test_entry_errors_and_missing_provider_ipv6(self):
+        with self.assertRaises(ValueError):
+            endpoint("203.0.113.2:70000")
+        with (
+            patch("builtins.input", side_effect=["bad IP", "192.0.2.1", "192.0.2.2:2222", ""]),
+            redirect_stdout(io.StringIO()),
+        ):
+            fields = server_fields(Mock(), "b", {}, other="192.0.2.1")
+        self.assertEqual(fields, {"b": "root@192.0.2.2", "b_v4": "192.0.2.2", "b_port": 2222})
+        self.info["B"]["addresses"]["eth0"].pop()
+        out, counts = self.run_setup(reaches_review=False)
+        self.assertIn("enable IPv6 on server B", out)
+        self.assertEqual(counts, [0, 0, 0, 0])
+        self.assertEqual(self.actions, [])

@@ -1,4 +1,4 @@
-name: Guest access
+name: VPN Access
 
 on: [push, pull_request, workflow_dispatch]
 
@@ -12,7 +12,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -22,8 +22,26 @@ jobs:
           python-version: '3.12'
       - name: Check the access manager on this OS
         run: python -B -m unittest discover -s tests -p test_access.py -v
+      - name: Check first-time setup on this OS
+        run: python -B -m unittest discover -s tests -p test_setup.py -v
+      - name: Build and start the native clients on Windows
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        run: python -B tests/check_programs.py
       - name: Check the server and installer regressions
         if: runner.os != 'Windows'
         run: |
           python -B -m unittest discover -s tests -p test_guests.py -v
           python -B -m unittest discover -s tests -p test_install.py -v
+
+  fresh-install:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install test terminal driver
+        run: sudo apt-get install -y python3-pexpect
+      - name: Install and test two fresh Ubuntu servers over password-only SSH
+        run: /usr/bin/python3 -B tests/lab/first_run.py

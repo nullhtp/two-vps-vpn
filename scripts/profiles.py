@@ -17,6 +17,8 @@ import time
 from urllib.parse import urlencode, urlsplit, parse_qs
 
 from configs import AWG, kv
+from assets import local_binary
+from controller import make_private_subdir
 
 
 def has_address(body, expected):
@@ -48,8 +50,9 @@ def private(path, value):
 
 
 def export(folder, p, client, server):
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    folder.chmod(0o700)
+    make_private_subdir(folder)
+    if os.name != "nt":
+        folder.chmod(0o700)
     for role in ("A", "B"):
         key = role.lower()
         iface = {
@@ -156,18 +159,18 @@ def xray(folder, role, bins, targets, uplink=None):
             }
         ],
     }
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as tmp:
-        json.dump(config, tmp)
-        tmp.flush()
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        cfg_path = Path(temp) / "client.json"
+        private(cfg_path, json.dumps(config))
         proc = subprocess.Popen(
-            [str(bins / "xray-local"), "run", "-config", tmp.name],
+            [str(local_binary(bins, "xray-local")), "run", "-config", str(cfg_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         try:
             for _ in range(50):
                 if proc.poll() is not None:
-                    raise RuntimeError("Локальный Xray завершился при запуске")
+                    raise RuntimeError("Xray stopped during startup on this computer.")
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                         break
@@ -206,7 +209,7 @@ def xray(folder, role, bins, targets, uplink=None):
                 )
                 body, code = raw.rsplit(b"\n", 1)
                 if code != b"200" or not has_address(body, target["Expect"]):
-                    raise RuntimeError("Не подтвердился адрес выхода для " + target["Host"])
+                    raise RuntimeError("The exit address did not match for " + target["Host"])
                 print(target["Host"], "→", target["Expect"], "(HTTPS 200)", flush=True)
         finally:
             proc.terminate()
@@ -259,7 +262,7 @@ def amnezia(folder, role, bins, targets, dual, uplink=None):
         "Interface": uplink or "",
         "Targets": targets,
     }
-    subprocess.run([str(bins / "probe")], input=json.dumps(job).encode(), check=True)
+    subprocess.run([str(local_binary(bins, "probe"))], input=json.dumps(job).encode(), check=True)
 
 
 def active_mac(interface, targets):
@@ -267,7 +270,7 @@ def active_mac(interface, targets):
     index = socket.if_nametoindex(interface)
     result = subprocess.check_output(["/sbin/ifconfig", interface], text=True)
     if not any(row.strip().startswith("inet 10.91.73.2 ") for row in result.splitlines()):
-        raise ValueError("На интерфейсе нет IPv4 этого профиля")
+        raise ValueError("This interface does not have the profile's IPv4 address.")
     for target in targets:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.setsockopt(socket.IPPROTO_IP, 25, index)
@@ -282,5 +285,5 @@ def active_mac(interface, targets):
                 resp = http.client.HTTPResponse(tls)
                 resp.begin()
                 if resp.status != 200 or not has_address(resp.read(2 << 20), target["Expect"]):
-                    raise RuntimeError("Не подтвердился адрес выхода для " + target["Host"])
+                    raise RuntimeError("The exit address did not match for " + target["Host"])
                 print(target["Host"], "→", target["Expect"], "(HTTPS 200)", flush=True)

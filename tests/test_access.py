@@ -280,7 +280,7 @@ class AccessTest(unittest.TestCase):
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         child = subprocess.Popen(
-            [sys.executable, "vpn", "access"],
+            [sys.executable, "vpn", "access", "--state-dir", str(self.state)],
             cwd=ROOT,
             stdin=slave,
             stdout=slave,
@@ -298,6 +298,12 @@ class AccessTest(unittest.TestCase):
                         self.fail(f"Terminal did not display {marker!r}: {data[-200:]!r}")
                     data += os.read(master, 8192)
 
+            wait_for(b"Esc/Q Quit")
+            os.write(master, b"\r")
+            wait_for(b"Q to go back")
+            os.write(master, b"q\r")
+            wait_for(b"Esc/Q Quit")
+            os.write(master, b"\x1b[H")
             wait_for(b"Esc/Q Quit")
             for _ in range(3):
                 os.write(master, b"\x1b[B")

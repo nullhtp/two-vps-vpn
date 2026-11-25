@@ -4,14 +4,18 @@
     "go1.26.11.darwin-amd64.tar.gz": "394baae971332f2bc783d6e2004ae57101479bd3b06ed8209a3fe3570d4ce498",
     "go1.26.11.darwin-arm64.tar.gz": "e3a42e67a7a8acf450ebada2b074c7ca863000ca514907b7185b45e8f5cdff57",
     "go1.26.11.linux-amd64.tar.gz": "9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec",
-    "go1.26.11.linux-arm64.tar.gz": "6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e"
+    "go1.26.11.linux-arm64.tar.gz": "6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e",
+    "go1.26.11.windows-amd64.zip": "71ae086f0137e665f855a811cc119152b6a783e0bbc1b906e709f46d80141eb0",
+    "go1.26.11.windows-arm64.zip": "a4c7e96d431ad186392a25e00db525839c6ee3840e80385e3c187e41e4f1f8d2"
   },
   "xray_version": "v26.11.9",
   "xray": {
     "Xray-linux-64.zip": "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82",
     "Xray-linux-arm64-v8a.zip": "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be",
     "Xray-macos-64.zip": "488963e676e06f5e48547f9dd38116aaca8de4234959b4272ae8f284e658dfd0",
-    "Xray-macos-arm64-v8a.zip": "233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26"
+    "Xray-macos-arm64-v8a.zip": "233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26",
+    "Xray-windows-64.zip": "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d",
+    "Xray-windows-arm64-v8a.zip": "9fdd48ff890e54ffdc37f92df9037c940fe4d4f914755b70cc644b97e9678a83"
   },
   "awg_tools": {
     "url": "https://github.com/amnezia-vpn/amneziawg-tools/releases/download/v3.1.20260812/ubuntu-22.04-amneziawg-tools.zip",

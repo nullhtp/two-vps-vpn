@@ -1,0 +1,284 @@
+"""Manual CI integration test on two disposable Ubuntu systems. Uses no production credentials."""
+
+import http.server
+import os
+from pathlib import Path
+import secrets
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+NET = "vpn-setup-lab"
+SERVERS = {"a": ("192.0.2.21", "operator"), "b": ("192.0.2.22", "root")}
+RU, WORLD = "192.0.2.3", "192.0.2.4"
+
+
+def run(*args, **kw):
+    return subprocess.run(list(map(str, args)), check=True, **kw)
+
+
+def client():
+    # The CI runner has one public address. Two local HTTPS destinations independently
+    # report the actual source address after SNAT on each virtual server.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import cli
+    from login_session import LoginSession
+
+    read = LoginSession.read
+
+    def lab_targets(self, script, *args, **kw):
+        if script == "audit.py" and args[2] == "v4":
+            run(
+                "docker",
+                "exec",
+                NET + "-b",
+                "nft",
+                "add",
+                "element",
+                "inet",
+                "two_vps_vpn",
+                "ru4",
+                "{",
+                RU,
+                "}",
+            )
+            return [
+                dict(Host=h + ".vpn.test", IP=ip, Path="/", Expect=SERVERS[role][0])
+                for h, ip, role in (("ru", RU, "a"), ("world", WORLD, "b"))
+            ]
+        return read(self, script, *args, **kw)
+
+    LoginSession.read = lab_targets
+    sys.argv = ["vpn", "access", "--state-dir", sys.argv[2], "--ssh-config", sys.argv[3]]
+    cli.entry()
+
+
+def web(folder):
+    class Echo(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(self.client_address[0].encode())
+
+        def log_message(self, *_):
+            pass
+
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    for address in (RU, WORLD):
+        httpd = http.server.ThreadingHTTPServer((address, 443), Echo)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    print("ready", flush=True)
+    sys.stdin.read()
+
+
+def drive(folder, passwords):
+    import pexpect
+
+    env = {
+        **os.environ,
+        "TERM": "xterm",
+        "CURL_CA_BUNDLE": str(folder / "ca.pem"),
+        "SSL_CERT_FILE": str(folder / "ca.pem"),
+    }
+    proc = pexpect.spawn(
+        sys.executable,
+        [__file__, "client", str(folder / "state"), str(folder / "ssh")],
+        cwd=ROOT,
+        env=env,
+        encoding="utf-8",
+        dimensions=(36, 110),
+        timeout=300,
+    )
+    try:
+        proc.expect_exact("Esc/Q Quit")
+        proc.send("5")
+        for ip, user in SERVERS.values():
+            proc.expect_exact("Q to go back")
+            proc.sendline(ip)
+            proc.expect_exact("Login [root]")
+            proc.sendline(user)
+        seen = []
+        while True:
+            step = proc.expect(
+                [
+                    r"root@192\.0\.2\.22's password:",
+                    r"operator@192\.0\.2\.21's password:",
+                    r"Administrator password for operator@192\.0\.2\.21[^:]*:",
+                    "Review your servers",
+                    "Error:",
+                    pexpect.EOF,
+                ],
+                timeout=60,
+            )
+            if step == 3:
+                break
+            if step > 3 or step in seen:
+                raise AssertionError("Password login or discovery failed: " + proc.before[-1000:])
+            seen.append(step)
+            proc.sendline(passwords["b" if step == 0 else "a"])
+        assert set(seen) == {0, 1, 2}, seen
+        proc.expect_exact("Esc/Q Back")
+        proc.send("1")
+        result = proc.expect(
+            ["Both VPN connections passed the internet test.", "Error:", pexpect.EOF], timeout=720
+        )
+        transcript = proc.before
+        if result != 0:
+            proc.expect([r"Press Enter to return", pexpect.EOF], timeout=10)
+            raise AssertionError("Clean setup failed:\n" + transcript[-2500:] + proc.before[-1800:])
+        for protocol in ("TCP", "UDP"):
+            assert "Server B received " + protocol in transcript, protocol
+        for dest, (ip, _) in zip(("ru", "world"), SERVERS.values()):
+            assert transcript.count(f"{dest}.vpn.test → {ip} (HTTPS 200)") == 2, dest
+        proc.expect_exact("Enter Back")
+        proc.sendline("")
+        proc.expect_exact("Esc/Q Quit")
+        proc.send("q")
+        proc.expect(pexpect.EOF)
+        assert len(list((folder / "state").glob("*/profiles/*"))) == 6
+        for path in (folder / "state").rglob("*"):
+            if path.is_file() and "cache" not in path.relative_to(folder / "state").parts:
+                data = path.read_bytes()
+                assert all(p.encode() not in data for p in passwords.values()), path.name
+        print(
+            "Fresh password-only setup, IPv6 ingress and HTTPS exits verified through both client profiles."
+        )
+    except (AssertionError, pexpect.ExceptionPexpect) as exc:
+        message = str(exc)
+        for password in passwords.values():
+            message = message.replace(password, "[hidden]")
+        raise AssertionError(message) from None
+    finally:
+        proc.close(force=True)
+
+
+def lab(folder):
+    run("docker", "build", "-q", "-t", NET, ROOT / "tests/lab")
+    run(
+        "docker",
+        "network",
+        "create",
+        "--ipv6",
+        "--subnet",
+        "192.0.2.0/24",
+        "--subnet",
+        "2001:db8:70::/64",
+        "-o",
+        "com.docker.network.bridge.name=br-vpnsetup",
+        NET,
+    )
+    try:
+        passwords = {}
+        known = []
+        for r, (ip, user) in SERVERS.items():
+            node = NET + "-" + r
+            run(
+                "docker",
+                "run",
+                "-d",
+                "--privileged",
+                "--cgroupns=private",
+                "--tmpfs",
+                "/run",
+                "--tmpfs",
+                "/tmp",
+                "--network",
+                NET,
+                "--ip",
+                ip,
+                "--ip6",
+                "2001:db8:70::" + ip.split(".")[-1],
+                "--name",
+                node,
+                NET,
+            )
+            for _ in range(40):
+                check = subprocess.run(
+                    ["docker", "exec", node, "systemctl", "show", "-p", "Version"],
+                    capture_output=True,
+                )
+                if check.returncode == 0:
+                    break
+                time.sleep(0.5)
+            else:
+                raise RuntimeError("systemd did not start in " + node)
+            run("docker", "exec", node, "ssh-keygen", "-A")
+            passwords[r] = secrets.token_urlsafe(24)
+            run(
+                "docker",
+                "exec",
+                "-i",
+                node,
+                "chpasswd",
+                input=(user + ":" + passwords[r] + "\n").encode(),
+            )
+            run("docker", "exec", node, "systemctl", "start", "ssh")
+            key = run(
+                "docker",
+                "exec",
+                node,
+                "cat",
+                "/etc/ssh/ssh_host_ed25519_key.pub",
+                capture_output=True,
+                text=True,
+            ).stdout
+            known.append(ip + " " + key.strip())
+        (folder / "known").write_text("\n".join(known) + "\n")
+        (folder / "ssh").write_text(
+            f"Host *\n  UserKnownHostsFile {folder}/known\n  PubkeyAuthentication no\n  HostKeyAlgorithms ssh-ed25519\n"
+        )
+        for ip in (RU, WORLD):
+            run("sudo", "ip", "addr", "add", ip + "/32", "dev", "br-vpnsetup")
+        run(
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=VPN setup test",
+            "-addext",
+            "subjectAltName=DNS:ru.vpn.test,DNS:world.vpn.test",
+            "-keyout",
+            folder / "key.pem",
+            "-out",
+            folder / "cert.pem",
+            stderr=subprocess.DEVNULL,
+        )
+        (folder / "ca.pem").write_bytes(
+            Path("/etc/ssl/certs/ca-certificates.crt").read_bytes()
+            + (folder / "cert.pem").read_bytes()
+        )
+        with subprocess.Popen(
+            ["sudo", sys.executable, __file__, "web", str(folder)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as server:
+            try:
+                assert server.stdout.readline().strip() == b"ready"
+                drive(folder, passwords)
+            finally:
+                server.stdin.close()
+    finally:
+        for r in SERVERS:
+            subprocess.run(["docker", "rm", "-f", NET + "-" + r], check=False)
+        subprocess.run(["docker", "network", "rm", NET], check=False)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] and sys.argv[1] == "client":
+        client()
+    elif sys.argv[1:] and sys.argv[1] == "web":
+        web(Path(sys.argv[2]))
+    elif os.environ.get("GITHUB_ACTIONS") == "true":
+        with tempfile.TemporaryDirectory() as directory:
+            lab(Path(directory))

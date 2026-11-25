@@ -111,7 +111,7 @@ class InstallerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pair_id(self.a, self.a)
         self.b["routes"]["4"].append({"dst": "10.91.73.2/32"})
-        with self.assertRaisesRegex(ValueError, "пересекается"):
+        with self.assertRaisesRegex(ValueError, "overlaps"):
             self.plan()
 
     def test_original_installation_is_recognized_only_as_a_pair(self):
