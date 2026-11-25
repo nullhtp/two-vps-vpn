@@ -1,12 +1,18 @@
 name: Native release
 on:
   workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 'Resume a previous tag build on the default branch (optional run ID)'
+        type: string
+        required: false
   push:
     tags: ['v*']
 permissions:
   contents: read
 jobs:
   build:
+    if: inputs.source_run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -25,33 +31,61 @@ jobs:
       - run: >-
           python -m pip install --only-binary=:all: pyinstaller==6.22.3
       - run: python packaging/build.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.runner }}
           path: artifacts/*
           if-no-files-found: error
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+  source:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.source_run_id != ''
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
+      run_id: ${{ steps.source.outputs.run_id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          pattern: native-*
-          merge-multiple: true
-          path: dist
-      - name: Verify and publish all six downloads
+      - name: Identify the tag and its original build
+        id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          cd dist
-          cat *.sha256 > SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 6
-          sha256sum -c SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "VPN Access $TAG" --notes-file "../packaging/release-notes.md" *.tar.gz *.zip SHA256SUMS
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: python3 -B packaging/publish_release.py source
+
+  publish:
+    needs: [build, source]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      (needs.build.result == 'success' || (inputs.source_run_id != '' && needs.build.result == 'skipped'))
+    concurrency:
+      group: native-publish-${{ needs.source.outputs.tag }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.run_id }}
+          pattern: native-*
+          merge-multiple: true
+          digest-mismatch: error
+          path: dist
+      - name: Verify six archives and complete the tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+          BUILD_SHA: ${{ needs.source.outputs.sha }}
+        run: python3 -B packaging/publish_release.py publish
