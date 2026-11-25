@@ -1,0 +1,14 @@
+{
+  "go": {
+    "version": "go1.26.11",
+    "linux_amd64_sha256": "9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec"
+  },
+  "xray": {
+    "version": "v26.11.9",
+    "linux_amd64_sha256": "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
+  },
+  "awg_tools": {
+    "url": "https://github.com/amnezia-vpn/amneziawg-tools/releases/download/v3.1.20260812/ubuntu-22.04-amneziawg-tools.zip",
+    "sha256": "919e9d0a367c7c72f9c16b7d0a9e4840b943628353b2210a33cb4b582785ba56"
+  }
+}

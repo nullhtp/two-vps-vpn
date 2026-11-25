@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
 import publish_release as publisher
 
-TAG, SHA = "v1.3.0", "c" * 40
+TAG, SHA = "v2.0.0", "c" * 40
 
 
 class ReleaseAPI:
@@ -158,18 +158,13 @@ class PublicationTest(unittest.TestCase):
         self.assertNotIn("create", self.api.writes)
         self.assertIn(kept, self.api.release["assets"])
 
-    def test_existing_manifest_with_windows_line_endings_and_a_different_order(self):
+    def test_published_manifest_must_match_verified_archives(self):
         self.publish()
         rows = self.api.release["assets"]
-        i = next(i for i, r in enumerate(rows) if r["name"] == publisher.MANIFEST)
-        raw = (self.folder / publisher.MANIFEST).read_bytes()
-        legacy = b"\r\n".join(reversed(raw.splitlines())) + b"\r\n"
-        rows[i] = self.api.asset(publisher.MANIFEST, legacy)
+        i = next(i for i, row in enumerate(rows) if row["name"] == publisher.MANIFEST)
+        rows[i] = self.api.asset(publisher.MANIFEST, b"different builds")
         self.api.writes.clear()
-        self.publish()
-        self.assertFalse(self.api.writes)
-        rows[i] = self.api.asset(publisher.MANIFEST, legacy.replace(b"VPN-Access-", b"Bad-", 1))
-        with self.assertRaisesRegex(ValueError, "different builds"):
+        with self.assertRaisesRegex(ValueError, "differs from the verified build"):
             self.publish()
         self.assertFalse(self.api.writes)
 
@@ -210,6 +205,7 @@ class PublicationTest(unittest.TestCase):
             {"path": ".github/workflows/other.yml"},
             {"status": "in_progress"},
             {"head_branch": "main"},
+            {"head_branch": "v1.4.0"},
         ):
             with (
                 self.subTest(changed=changed),
