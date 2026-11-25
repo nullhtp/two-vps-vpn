@@ -378,13 +378,15 @@ class AccessTest(unittest.TestCase):
     def test_open_and_quit_in_a_native_terminal(self):
         if os.name == "nt":
             # A CI step has redirected stdio. Give the program its own native Windows console.
-            subprocess.run(
+            result = subprocess.run(
                 [sys.executable, "-B", str(ROOT / "tests/windows_console.py"), str(self.state)],
                 cwd=ROOT,
                 timeout=12,
-                check=True,
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
+                stderr=subprocess.PIPE,
+                text=True,
             )
+            self.assertEqual(result.returncode, 0, result.stderr)
             return
         import pty
         import select

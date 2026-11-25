@@ -21,9 +21,8 @@ class KeyEvent(ctypes.Structure):
     ]
 
 
-def type_in_console(keys):
-    # INPUT_RECORD's key-event union is DWORD-aligned. Write to this test's CONIN$ only.
-    records = (KeyEvent * len(keys))(*(KeyEvent(1, True, 1, vk, 0, char, 0) for vk, char in keys))
+def enqueue(records):
+    # The program's stdin is read-only. Inject test events through a separate writable handle.
     written = wintypes.DWORD()
     fd = os.open("CONIN$", os.O_RDWR | os.O_BINARY)
     try:
@@ -35,6 +34,11 @@ def type_in_console(keys):
         assert written.value == len(records)
     finally:
         os.close(fd)
+
+
+def type_in_console(keys):
+    records = (KeyEvent * len(keys))(*(KeyEvent(1, True, 1, vk, 0, char, 0) for vk, char in keys))
+    enqueue(records)
 
 
 def main():
@@ -49,31 +53,35 @@ def main():
     with terminal_display() as ansi:
         assert ansi
         assert Screen(ansi).choose("Devices", ["Alex", "Ира"], searchable=True) == 1
-    from ctypes import wintypes as W
-
     from terminal_events import Mouse, input_mode, read_key
-    from windows_input import Record, handle, kernel
+    from windows_input import Record
+
+    def next_input():
+        event = read_key()
+        while event == "resize":
+            event = read_key()
+        return event
 
     rec = Record()
     rec.kind = 2
     rec.data.mouse.pos.x, rec.data.mouse.pos.y = 4, 5
     rec.data.mouse.buttons = 1
     with input_mode(True):
-        written = W.DWORD()
-        assert kernel.WriteConsoleInputW(
-            handle(sys.stdin), ctypes.byref(rec), 1, ctypes.byref(written)
-        )
-        click = read_key()
+        enqueue((Record * 1)(rec))
+        click = next_input()
         assert isinstance(click, Mouse) and click.action == "click"
+        rec.data.mouse.flags = 4
+        rec.data.mouse.buttons = 120 << 16
+        enqueue((Record * 1)(rec))
+        assert next_input().action == "wheelup"
+        rec = Record()
         rec.kind = 1
         rec.data.key.down = True
         rec.data.key.repeat = 1
         rec.data.key.vk = 9
         rec.data.key.mod = 0x10
-        assert kernel.WriteConsoleInputW(
-            handle(sys.stdin), ctypes.byref(rec), 1, ctypes.byref(written)
-        )
-        assert read_key() == "backtab"
+        enqueue((Record * 1)(rec))
+        assert next_input() == "backtab"
     type_in_console([(0x51, "q")])
     sys.argv = ["vpn", "access", "--state-dir", sys.argv[1]]
     runpy.run_path("vpn", run_name="__main__")
