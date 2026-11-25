@@ -1,0 +1,3 @@
+*.cmd text eol=crlf
+*.command text eol=lf
+vpn text eol=lf

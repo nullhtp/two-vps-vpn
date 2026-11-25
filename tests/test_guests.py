@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -21,7 +20,7 @@ from guest_node import (
     select_pool,
     split_config,
 )
-from guests import guest_profile, manage
+from guests import GuestAccess, guest_profile, print_result
 
 
 def test_key(n):
@@ -169,24 +168,16 @@ class GuestTest(unittest.TestCase):
 
         remote = Mock()
         remote.read.side_effect = request
-        args = SimpleNamespace(command="share", device=device, finder=False)
         output = io.StringIO()
         with redirect_stdout(output):
-            manage(
-                remote,
-                info,
-                args,
-                state,
-                {},
-                self.fail,
-                {"a4": "192.0.2.1", "b4": "192.0.2.2", "audp": 1234, "budp": 1234},
+            result = GuestAccess(remote, info, state).issue(
+                device, {"a4": "192.0.2.1", "b4": "192.0.2.2", "audp": 1234, "budp": 1234}
             )
-            file = next(state.glob("access/*/profiles/*/VPN.conf"))
-            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
-            args.command = "users"
-            manage(remote, info, args, second_mac, {}, self.fail)
-            args.command = "revoke"
-            manage(remote, info, args, second_mac, {}, self.fail)
+            print_result("share", result)
+            self.assertEqual(result.path.stat().st_mode & 0o777, 0o600)
+            other = GuestAccess(remote, info, second_mac)
+            self.assertEqual(other.devices(), [device])
+            self.assertTrue(other.revoke(device))
         self.assertNotIn(public, self.live)
         self.assertIn(self.owner, self.live)
         self.assertIn(device, output.getvalue())

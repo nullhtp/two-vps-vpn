@@ -1,6 +1,5 @@
 import argparse
 from contextlib import nullcontext
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -10,15 +9,20 @@ import sys
 import tempfile
 
 from assets import ROOT, ensure
-from guests import manage, select_action
+from controller import local_lock, prepare_state, state_directory
+from guest_node import label
+from guests import GuestAccess, device_names, names_from_file, numbered_names, print_result
 from plan import choose, fresh, legacy, pair_id
 from profiles import active_amnezia, active_mac, amnezia, export, private, xray, mac_uplink
 from transport import Host
 
 
+GUEST_COMMANDS = ("access", "share", "share-batch", "users", "revoke")
+
+
 def arguments():
     parser = argparse.ArgumentParser(
-        prog="./vpn", description="Два VPS: вход A, российские IP через A, остальные через B."
+        prog="vpn", description="Two-VPS VPN. Use 'access' to manage guest devices."
     )
     parser.add_argument(
         "command",
@@ -30,45 +34,49 @@ def arguments():
             "status",
             "check",
             "rollback",
-            "access",
-            "share",
-            "users",
-            "revoke",
+            *GUEST_COMMANDS,
         ],
     )
     parser.add_argument(
-        "device", nargs="?", help="имя устройства для выдачи или отзыва гостевого доступа"
+        "device",
+        nargs="?",
+        help="device name for share/revoke, or a UTF-8 file of names for share-batch (- for stdin)",
     )
-    parser.add_argument("--a", help="SSH-псевдоним A либо user@host")
-    parser.add_argument("--b", help="SSH-псевдоним B либо user@host")
+    parser.add_argument("--prefix", help="generate numbered device names for share-batch")
+    parser.add_argument("--count", type=int, help="number of profiles to generate with --prefix")
+    parser.add_argument("--start", type=int, help="first number to use with --prefix (default 1)")
+    parser.add_argument("--a", help="SSH alias or user@host for A")
+    parser.add_argument("--b", help="SSH alias or user@host for B")
     parser.add_argument("--a-port", type=int)
     parser.add_argument("--b-port", type=int)
-    parser.add_argument("--ssh-config", type=Path, help="отдельный файл конфигурации OpenSSH")
+    parser.add_argument("--ssh-config", type=Path, help="custom OpenSSH configuration file")
     for role in ("a", "b"):
         for version in (4, 6):
-            parser.add_argument(f"--{role}-v{version}", help="адрес при неоднозначном выборе")
-    parser.add_argument("--a-gateway", help="шлюз IPv6 из панели хостера A")
-    parser.add_argument("--sni", default="www.wikipedia.org", help="домен TLS 1.3 для REALITY")
+            parser.add_argument(
+                f"--{role}-v{version}", help="select an address when multiple addresses match"
+            )
+    parser.add_argument("--a-gateway", help="IPv6 gateway from A’s provider")
+    parser.add_argument("--sni", default="www.wikipedia.org", help="TLS 1.3 domain for REALITY")
+    parser.add_argument("--state-dir", type=Path, help="private local state directory")
     parser.add_argument(
-        "--state-dir", type=Path, help="закрытая папка состояния на вашем компьютере"
+        "--profiles-dir", type=Path, help="read existing profiles for the check command"
     )
-    parser.add_argument("--profiles-dir", type=Path, help="читать существующие профили для check")
-    parser.add_argument("--backup", action="store_true", help="проверить также прямой вход B")
+    parser.add_argument("--backup", action="store_true", help="also check B’s direct endpoint")
     parser.add_argument(
-        "--ipv6", action="store_true", help="проверить дополнительно IPv6 в двухадресном профиле"
+        "--ipv6", action="store_true", help="also test the dual-stack profile over IPv6"
     )
     parser.add_argument(
-        "--active-interface", help="проверить включённый AmneziaVPN на macOS, например utun4"
+        "--active-interface", help="use an active AmneziaVPN interface on macOS, e.g. utun4"
     )
     parser.add_argument(
         "--skip-client-check",
         action="store_true",
-        help="при установке выполнить только серверную проверку",
+        help="only run server checks during installation",
     )
     parser.add_argument(
-        "--non-interactive", action="store_true", help="сразу вернуть ошибку вместо запроса данных"
+        "--non-interactive", action="store_true", help="return an error if input is required"
     )
-    parser.add_argument("--yes", action="store_true", help="подтвердить явно запрошенный rollback")
+    parser.add_argument("--yes", action="store_true", help="confirm a requested rollback")
     return parser.parse_args()
 
 
@@ -107,7 +115,7 @@ def verify_clients(hosts, p, layout, args, folder, bins, backup=False):
     if uplink:
         print("Выход из Mac к серверу:", uplink, flush=True)
     failures = []
-    for role in (["A", "B"] if backup else ["A"]):
+    for role in ["A", "B"] if backup else ["A"]:
         for name, protocol in (("Xray", "tcp"), ("AmneziaWG", "udp")):
             print("Проверяю", name, "через", role, flush=True)
             try:
@@ -163,11 +171,14 @@ def install(hosts, p, deps, artifacts):
         raise
 
 
-def execute(args, ask, root, last, hosts):
+def execute(args, ask, root, last, hosts, progress=None):
     a, b = hosts
     info_b = b.read("discover.py")
     if args.command in ("users", "revoke"):
-        return manage(b, info_b, args, root, last, ask)
+        access = GuestAccess(b, info_b, root)
+        result = access.devices() if args.command == "users" else access.revoke(args.device)
+        private(root / "hosts.json", json.dumps(last))
+        return result
     b6 = (info_b["owned"] or {}).get("plan", {}).get("b6") or choose(info_b, 6, args.b_v6, "B")[0]
     info_a = a.read("discover.py", b6, via=b)
     pair = pair_id(info_a, info_b)
@@ -175,7 +186,7 @@ def execute(args, ask, root, last, hosts):
     flags = [info_a["owned"], info_b["owned"]]
     previous = legacy(info_a, info_b)
     if previous and any(flags):
-        raise RuntimeError("Смешаны две установки, автоматическое изменение остановлено")
+        raise RuntimeError("Two different installations were found on this pair.")
     if previous:
         p = previous
         layout = "legacy"
@@ -185,7 +196,7 @@ def execute(args, ask, root, last, hosts):
             if dep and (
                 dep.get("format") != 1 or dep.get("pair") != pair or dep.get("role") != "AB"[i]
             ):
-                raise ValueError("Установки принадлежат разным парам или версиям")
+                raise ValueError("The installations belong to different server pairs or versions.")
         saved = next(x for x in flags if x)
         p = saved["plan"]
         layout = "new"
@@ -193,20 +204,26 @@ def execute(args, ask, root, last, hosts):
         if any(
             x and (x["plan"] != p or x["client_public"] != saved["client_public"]) for x in flags
         ):
-            raise ValueError("Планы или клиентские ключи на серверах различаются")
+            raise ValueError("The servers disagree on their plan or client keys.")
     else:
         known = False
         layout = "new"
-        if args.command in ("status", "check", "rollback", "share"):
+        if args.command in ("share", "share-batch"):
+            raise RuntimeError("Install the VPN on this server pair before issuing profiles.")
+        if args.command in ("status", "check", "rollback"):
             print("На этой паре установка не найдена.")
-            if args.command in ("check", "share"):
+            if args.command == "check":
                 raise RuntimeError("Сначала запустите ./vpn")
             return
         p = fresh(info_a, info_b, args, ask)
-    if args.command == "share":
+    if args.command in ("share", "share-batch"):
         if layout == "new" and not (info_a["complete"] and info_b["complete"]):
-            raise ValueError("Сначала завершите установку основной пары с помощью ./vpn")
-        return manage(b, info_b, args, root, last, ask, p)
+            raise ValueError("Finish installing the VPN on this pair before issuing profiles.")
+        access = GuestAccess(b, info_b, root)
+        private(root / "hosts.json", json.dumps(last))
+        if args.command == "share":
+            return access.issue(args.device, p)
+        return access.issue_batch(args.devices, p, progress)
     describe(p)
     if args.command == "plan":
         print("Найдена существующая установка." if known else "План новой установки готов.")
@@ -323,35 +340,71 @@ def execute(args, ask, root, last, hosts):
 def main():
     args = arguments()
     os.umask(0o077)
-    default = (
-        Path.home() / "Library/Application Support/two-vps-vpn"
-        if platform.system() == "Darwin"
-        else Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
-        / "two-vps-vpn"
-    )
-    root = (args.state_dir or default).expanduser().resolve()
+    root = (args.state_dir or state_directory()).expanduser().resolve()
     if root == ROOT or ROOT in root.parents:
-        raise ValueError("Выберите папку состояния вне репозитория")
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
-        raise ValueError("Папка состояния должна принадлежать вам и иметь права 700: " + str(root))
-    last = json.loads((root / "hosts.json").read_text()) if (root / "hosts.json").is_file() else {}
+        raise ValueError("Choose a state folder outside the repository.")
     batch = args.non_interactive or not sys.stdin.isatty()
 
     def ask(question):
         if batch:
             raise ValueError(
-                "Нужны данные: "
-                + question
-                + ". Задайте параметры команды или запустите из терминала."
+                question + ". Supply the command options or run in an interactive terminal."
             )
         return input(question + " > ").strip()
 
-    select_action(args, ask)
+    numbered = any(value is not None for value in (args.prefix, args.count, args.start))
+    if numbered and args.command != "share-batch":
+        raise ValueError("--prefix, --count and --start are used with share-batch.")
+    if args.device and args.command not in ("share", "share-batch", "revoke"):
+        raise ValueError("Supply a device name with share/revoke or a names file with share-batch.")
+    if args.command == "access":
+        if batch or not sys.stdout.isatty():
+            raise ValueError(
+                "Open access in an interactive terminal, or use share, share-batch, users and revoke."
+            )
+        from access_tui import run
+
+        def perform(command, device=None, devices=None, progress=None):
+            action = argparse.Namespace(**vars(args))
+            action.command, action.device, action.devices = command, device, devices
+            return run_command(action, root, batch, ask, progress)
+
+        return run(perform)
+    if args.command in ("share", "revoke"):
+        args.device = label(args.device or ask("Device name (e.g. Alex Phone)"))
+    if args.command == "share-batch":
+        if numbered:
+            if args.device or args.prefix is None or args.count is None:
+                raise ValueError("Use a names file or both --prefix and --count.")
+            args.devices = numbered_names(
+                args.prefix, args.count, 1 if args.start is None else args.start
+            )
+        elif args.device == "-":
+            args.devices = device_names(sys.stdin)
+        elif args.device:
+            args.devices = names_from_file(args.device)
+        else:
+            raise ValueError("Supply a UTF-8 names file, '-' for stdin, or --prefix and --count.")
+    result = run_command(args, root, batch, ask, batch_progress)
+    if args.command in GUEST_COMMANDS:
+        print_result(args.command, result, args.device)
+        if args.command == "share-batch" and any(row.error for row in result.rows):
+            raise SystemExit(1)
+
+
+def batch_progress(index, total, name):
+    print(f"[{index}/{total}] {name}", flush=True)
+
+
+def run_command(args, root, batch, ask, progress):
+    prepare_state(root)
+    last = (
+        json.loads((root / "hosts.json").read_text(encoding="utf-8"))
+        if (root / "hosts.json").is_file()
+        else {}
+    )
     names = {
-        k: getattr(args, k)
-        or last.get(k)
-        or ask("SSH для " + k.upper() + " (псевдоним или user@host)")
+        k: getattr(args, k) or last.get(k) or ask("SSH for " + k.upper() + " (alias or user@host)")
         for k in ("a", "b")
     }
     for k in ("a", "b"):
@@ -359,23 +412,24 @@ def main():
             last.get(k + "_port") if last.get(k) == names[k] else None
         )
         if value is not None and not 1 <= value <= 65535:
-            raise ValueError("Некорректный порт SSH")
+            raise ValueError("SSH ports must be between 1 and 65535.")
         names[k + "_port"] = value
     config = args.ssh_config or (
         last.get("ssh_config") if all(last.get(k) == names[k] for k in ("a", "b")) else None
     )
     names["ssh_config"] = str(Path(config).expanduser().resolve()) if config else None
     with (
-        tempfile.TemporaryDirectory(prefix="tvpn-", dir="/tmp") as sockets,
-        (root / ".lock").open("a") as lock,
+        tempfile.TemporaryDirectory(
+            prefix="tvpn-", dir=None if os.name == "nt" else "/tmp"
+        ) as sockets,
+        local_lock(root / ".lock"),
     ):
-        fcntl.flock(lock, fcntl.LOCK_EX)
         hosts = [
             Host(k.upper(), names[k], names[k + "_port"], names["ssh_config"], sockets, batch)
             for k in ("a", "b")
         ]
         try:
-            execute(args, ask, root, names, hosts)
+            return execute(args, ask, root, names, hosts, progress)
         finally:
             for h in hosts:
                 h.close()
@@ -384,9 +438,9 @@ def main():
 def entry():
     try:
         main()
-    except KeyboardInterrupt:
-        print("\nПрервано.", file=sys.stderr)
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.", file=sys.stderr)
         sys.exit(130)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
-        print("Ошибка:", str(exc), file=sys.stderr)
+        print("Error:", str(exc), file=sys.stderr)
         sys.exit(1)

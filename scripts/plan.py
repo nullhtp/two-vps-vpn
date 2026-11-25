@@ -41,7 +41,7 @@ def choose(host, family, explicit, role):
         for addr, dev in rows:
             if addr == wanted:
                 return addr, dev
-        raise ValueError(f"{role}: заданный IPv{family} отсутствует на сетевых интерфейсах")
+        raise ValueError(f"{role}: the selected IPv{family} address was not found on its interfaces")
     route = host["selected"][str(family)]
     source = route.get("prefsrc") or route.get("src")
     for addr, dev in rows:
@@ -50,8 +50,8 @@ def choose(host, family, explicit, role):
     if len(rows) == 1:
         return rows[0]
     if not rows:
-        raise ValueError(f"{role}: нужен назначенный хостером публичный IPv{family}")
-    raise ValueError(f"{role}: несколько IPv{family}, уточните --{role.lower()}-v{family}")
+        raise ValueError(f"{role}: a provider-assigned public IPv{family} address is required")
+    raise ValueError(f"{role}: multiple IPv{family} addresses found. Specify --{role.lower()}-v{family}")
 
 
 def port(candidates, busy):
@@ -63,7 +63,7 @@ def port(candidates, busy):
 
 def pair_id(a, b):
     if a["machine"] == b["machine"]:
-        raise ValueError("Оба SSH-адреса ведут к одному machine-id")
+        raise ValueError("Both SSH addresses refer to the same machine.")
     return hashlib.sha256((a["machine"] + "|" + b["machine"]).encode()).hexdigest()[:18]
 
 
@@ -76,10 +76,10 @@ def legacy(a, b):
         or not b["legacy"]
         or b["legacy"].get("role") != "B"
     ):
-        raise ValueError("Обнаружена часть прежней установки. Проверьте роли и SSH-адреса A/B.")
+        raise ValueError("Only part of the original installation was found. Check the A/B roles and SSH addresses.")
     p = dict(a["legacy"])
     if p["b6"] not in dict(addresses(b, 6)) or p["a4"] not in dict(addresses(a, 4)):
-        raise ValueError("Адреса в работающем реле не соответствуют выбранной паре")
+        raise ValueError("The running relay addresses do not match the selected server pair.")
     p["b4"] = choose(b, 4, None, "B")[0]
     return p
 

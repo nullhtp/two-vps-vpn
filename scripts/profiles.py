@@ -32,12 +32,19 @@ def has_address(body, expected):
 
 
 def private(path, value):
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
-        os.fchmod(f.fileno(), 0o600)
-        f.write(value)
-        f.flush()
-        os.fsync(f.fileno())
-        os.replace(f.name, path)
+    out = tempfile.NamedTemporaryFile(
+        dir=path.parent, mode="w", encoding="utf-8", newline="\n", delete=False
+    )
+    temp = Path(out.name)
+    try:
+        # mkstemp uses 0600 on POSIX. On Windows files inherit the private directory ACL.
+        with out:
+            out.write(value)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def export(folder, p, client, server):
@@ -55,7 +62,7 @@ def export(folder, p, client, server):
         peer = {
             "PublicKey": server["public"],
             "PresharedKey": server["psk"],
-            "Endpoint": f'{p[key+"4"]}:{p[key+"udp"]}',
+            "Endpoint": f'{p[key + "4"]}:{p[key + "udp"]}',
             "AllowedIPs": "0.0.0.0/0, ::/0",
             "PersistentKeepalive": "25",
         }
@@ -82,7 +89,7 @@ def export(folder, p, client, server):
         )
         private(
             folder / (role + "-Xray.txt"),
-            f'vless://{server["uuid"]}@{p[key+"4"]}:{p[key+"tcp"]}?{query}#{role}-Xray\n',
+            f'vless://{server["uuid"]}@{p[key + "4"]}:{p[key + "tcp"]}?{query}#{role}-Xray\n',
         )
 
 

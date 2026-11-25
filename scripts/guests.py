@@ -1,32 +1,51 @@
-"""Owner-facing commands. Private device files stay outside the Git checkout."""
+"""Guest profiles, shared by the terminal UI and unattended commands."""
 
+from dataclasses import dataclass
 import hashlib
 import json
-import platform
-import subprocess
+import os
+from pathlib import Path
+import re
+from typing import Optional
 
 from configs import kv
 from guest_node import label
 from profiles import private
 
 
-def select_action(args, ask):
-    args.finder = args.command == "access"
-    if args.finder:
-        print(
-            "\nДоступ к VPN\n\n  1  Выдать или снова открыть файл\n  2  Показать устройства\n  3  Отозвать доступ\n  0  Выход\n"
-        )
-        choice = ask("Введите номер")
-        if choice == "0":
-            raise SystemExit(0)
-        actions = {"1": "share", "2": "users", "3": "revoke"}
-        if choice not in actions:
-            raise ValueError("Выберите 1, 2 или 3")
-        args.command = actions[choice]
-    if args.command == "share" or args.command == "revoke" and not args.finder:
-        args.device = label(args.device or ask("Имя устройства, например Анна iPhone"))
-    elif args.device:
-        raise ValueError("Имя устройства используется только с share и revoke")
+# The largest guest subnet allocated by guest_node.select_pool is a /25.
+MAX_DEVICES = 126
+
+
+def device_names(lines):
+    names = {}
+    for index, line in enumerate(lines, 1):
+        if index == 1:
+            line = line.removeprefix("\ufeff")
+        if not line.strip():
+            continue
+        try:
+            name = label(line)
+        except ValueError as exc:
+            raise ValueError(f"Line {index}: {exc}") from exc
+        names.setdefault(name.casefold(), name)
+        if len(names) > MAX_DEVICES:
+            raise ValueError(f"The largest guest subnet holds {MAX_DEVICES} devices.")
+    if not names:
+        raise ValueError("Enter at least one device name.")
+    return list(names.values())
+
+
+def numbered_names(prefix, count, start=1):
+    prefix = label(prefix)
+    if not 1 <= count <= MAX_DEVICES or start < 1:
+        raise ValueError(f"Choose 1 to {MAX_DEVICES} devices and a starting number of 1 or higher.")
+    return device_names(f"{prefix}-{n:02d}" for n in range(start, start + count))
+
+
+def names_from_file(path):
+    with Path(path).expanduser().open(encoding="utf-8-sig") as source:
+        return device_names(source)
 
 
 def guest_profile(endpoint, private_key, guest):
@@ -47,91 +66,124 @@ def guest_profile(endpoint, private_key, guest):
     return "[Interface]\n" + kv(iface) + "\n[Peer]\n" + kv(peer)
 
 
-def manage(host, info, args, root, names, ask, plan=None):
-    if info["owned"] and info["owned"]["role"] == "B":
-        layout = "new"
-    elif info["legacy"] and info["legacy"].get("role") == "B":
-        layout = "legacy"
-    else:
-        raise ValueError("На выбранном B не найдена настроенная установка")
+@dataclass
+class ProfileResult:
+    name: str
+    path: Optional[Path] = None
+    reopened: bool = False
+    error: str = ""
 
-    def request(action, **extra):
-        req = {
-            "action": action,
-            "layout": layout,
-            "machine": info["machine"],
-            "name": args.device,
-            **extra,
-        }
-        return host.read("guest_node.py", json.dumps(req), retry=action not in ("share", "revoke"))
 
-    if args.finder and args.command == "revoke":
-        devices = request("list")["names"]
-        if not devices:
-            print("Активных гостевых устройств нет.")
-            return
-        for index, device in enumerate(devices, 1):
-            print(f"  {index}  {device}")
-        selection = ask("Номер устройства для отзыва (0 — выход)")
-        if selection == "0":
-            return
-        if not selection.isdecimal() or not 1 <= int(selection) <= len(devices):
-            raise ValueError("Выберите номер устройства из списка")
-        args.device = devices[int(selection) - 1]
-        if ask(f"Отозвать доступ для «{args.device}»? [да/нет]").casefold() not in (
-            "да",
-            "д",
-            "yes",
-            "y",
-        ):
-            print("Отзыв отменён.")
-            return
-    if args.command == "users":
-        devices = request("list")["names"]
-        if devices:
-            print("Гостевые устройства", *devices, sep="\n")
+@dataclass
+class BatchResult:
+    rows: list
+    pending: list
+
+    def summary(self):
+        ready = [r for r in self.rows if r.path]
+        reopened = sum(r.reopened for r in ready)
+        return (
+            f"Created {len(ready) - reopened}   Reopened {reopened}   "
+            f"Failed {len(self.rows) - len(ready)}   Not attempted {len(self.pending)}"
+        )
+
+
+class GuestAccess:
+    def __init__(self, host, info, root):
+        if (info["owned"] or {}).get("role") == "B":
+            self.layout = "new"
+        elif (info["legacy"] or {}).get("role") == "B":
+            self.layout = "legacy"
         else:
-            print("Активных гостевых устройств нет.")
-    else:
-        server_id = hashlib.sha256(info["machine"].encode()).hexdigest()[:18]
-        store = root / "access" / server_id
-        name = args.device
-        device_id = hashlib.sha256(name.casefold().encode()).hexdigest()
-        keys = store / "keys" / (device_id + ".json")
-        local = json.loads(keys.read_text()) if keys.is_file() else None
-        active = request("get")["public"]
-        if args.command == "revoke":
-            result = request("revoke", public=active)
-            if local:
-                file = store / "profiles" / label(local["name"]) / "VPN.conf"
-                file.unlink(missing_ok=True)
-                if file.parent.is_dir() and not any(file.parent.iterdir()):
-                    file.parent.rmdir()
-                keys.unlink()
-            print(
-                f"Доступ «{name}» отозван."
-                if result["revoked"]
-                else f"У «{name}» уже нет гостевого доступа."
-            )
+            raise ValueError("No managed VPN installation was found on server B.")
+        self.host = host
+        self.machine = info["machine"]
+        self.store = root / "access" / hashlib.sha256(self.machine.encode()).hexdigest()[:18]
+
+    def request(self, action, name=None, **fields):
+        req = dict(action=action, layout=self.layout, machine=self.machine, name=name, **fields)
+        result = self.host.read(
+            "guest_node.py", json.dumps(req), retry=action not in ("share", "revoke")
+        )
+        if "error" in result:
+            raise ValueError(result["error"])
+        return result
+
+    def devices(self):
+        return self.request("list")["names"]
+
+    def keyfile(self, name):
+        return (
+            self.store / "keys" / (hashlib.sha256(name.casefold().encode()).hexdigest() + ".json")
+        )
+
+    def profile(self, name):
+        folder = label(name)
+        if os.name == "nt" and re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9]", folder, re.I):
+            folder = "_" + folder
+        return self.store / "profiles" / folder / "VPN.conf"
+
+    def issue(self, name, plan):
+        keys = self.keyfile(name)
+        active = self.request("get", name)["public"]
+        if active:
+            local = json.loads(keys.read_text(encoding="utf-8")) if keys.is_file() else None
+            if not local or local["public"] != active:
+                raise ValueError(
+                    "This device is registered with another key. Reopen it on the issuing computer."
+                )
         else:
             keys.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if active:
-                if not local or active != local["public"]:
-                    raise ValueError(
-                        "Это имя уже зарегистрировано с другим ключом. Откройте файл на выдавшем его Mac или отзовите доступ перед перевыпуском."
-                    )
-            else:
-                local = {**request("keygen"), "name": name}
-                private(keys, json.dumps(local))
-            guest = request("share", public=local["public"], exit=plan["b4"], port=plan["budp"])
-            folder = store / "profiles" / label(guest["name"])
-            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            file = folder / "VPN.conf"
-            endpoint = f'{plan["a4"]}:{plan["audp"]}'
-            private(file, guest_profile(endpoint, local["private"], guest))
-            print(
-                f"Файл для «{guest['name']}»\n{file}\n\nОтправьте этому человеку VPN.conf. В AmneziaVPN выберите + → Импорт из файла."
-            )
-            if args.finder and platform.system() == "Darwin":
-                subprocess.run(["/usr/bin/open", "-R", str(file)], check=False)
-    private(root / "hosts.json", json.dumps(names))
+            local = {**self.request("keygen", name), "name": name}
+            private(keys, json.dumps(local))
+        guest = self.request(
+            "share", name, public=local["public"], exit=plan["b4"], port=plan["budp"]
+        )
+        file = self.profile(guest["name"])
+        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private(file, guest_profile(f"{plan['a4']}:{plan['audp']}", local["private"], guest))
+        return ProfileResult(guest["name"], file, reopened=bool(active))
+
+    def revoke(self, name):
+        keys = self.keyfile(name)
+        active = self.request("get", name)["public"]
+        result = self.request("revoke", name, public=active)
+        if keys.is_file():
+            local = json.loads(keys.read_text(encoding="utf-8"))
+            file = self.profile(local["name"])
+            file.unlink(missing_ok=True)
+            if file.parent.is_dir() and not any(file.parent.iterdir()):
+                file.parent.rmdir()
+            keys.unlink()
+        return result["revoked"]
+
+    def issue_batch(self, names, plan, progress):
+        names = device_names(names)
+        rows = []
+        for i, name in enumerate(names):
+            progress(i + 1, len(names), name)
+            try:
+                rows.append(self.issue(name, plan))
+            except ValueError as exc:
+                rows.append(ProfileResult(name, error=str(exc)))
+            except (OSError, RuntimeError) as exc:
+                rows.append(ProfileResult(name, error=str(exc)))
+                return BatchResult(rows, names[i + 1 :])
+        return BatchResult(rows, [])
+
+
+def print_result(command, result, name=None):
+    if command == "users":
+        print("\n".join(result) if result else "No active guest devices.")
+    elif command == "revoke":
+        print(f"Access revoked for {name}." if result else f"{name} already has no guest access.")
+    elif command == "share":
+        print(
+            f"{'Reopened' if result.reopened else 'Created'} profile for {result.name}\n{result.path}"
+        )
+    else:
+        for row in result.rows:
+            print(f"{row.name}  {row.path or row.error}")
+        if result.pending:
+            print("Not attempted: " + ", ".join(result.pending))
+        print(result.summary())

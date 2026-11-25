@@ -2,7 +2,6 @@
 
 import base64
 import configparser
-import fcntl
 import ipaddress
 import json
 import os
@@ -41,15 +40,17 @@ OPTIONS = {
 def label(value):
     name = " ".join(unicodedata.normalize("NFKC", value).split())
     if not 1 <= len(name) <= 48 or not name[0].isalnum() or not name[-1].isalnum():
-        raise ValueError("Укажите имя устройства от 1 до 48 символов, например «Анна iPhone».")
+        raise ValueError(
+            "Use 1 to 48 characters and start and end with a letter or digit, e.g. Alex Phone."
+        )
     if not all(c.isalnum() or c in " -_" for c in name):
-        raise ValueError("В имени допустимы буквы, цифры, пробел, дефис и подчёркивание.")
+        raise ValueError("Use letters, digits, spaces, hyphens or underscores in device names.")
     return name
 
 
 def key(value):
     if len(base64.b64decode(value, validate=True)) != 32:
-        raise ValueError("Некорректный ключ AmneziaWG")
+        raise ValueError("Invalid AmneziaWG key")
     return value
 
 
@@ -57,9 +58,7 @@ def capture(*args, data=None):
     result = subprocess.run([str(x) for x in args], input=data, capture_output=True, text=True)
     if result.returncode:
         # Errors from crypto tools may contain configuration values.
-        raise RuntimeError(
-            f"Команда {Path(args[0]).name} {args[1]} завершилась с кодом {result.returncode}"
-        )
+        raise RuntimeError(f"{Path(args[0]).name} {args[1]} exited with code {result.returncode}.")
     return result.stdout.strip()
 
 
@@ -74,7 +73,7 @@ def split_config(text):
     if BEGIN not in text and END not in text:
         return text, {}, ""
     if text.count(BEGIN) != 1 or text.count(END) != 1:
-        raise ValueError("Повреждены границы списка гостей в конфигурации AmneziaWG")
+        raise ValueError("The guest section markers in the AmneziaWG configuration are damaged.")
     before, middle = text.split(BEGIN)
     body, after = middle.split(END)
     records = {}
@@ -87,20 +86,20 @@ def split_config(text):
         if lines.strip():
             peer = config(lines)["Peer"]
             if peer["PublicKey"] != public:
-                raise ValueError("Ключ записи гостя и ключ пира различаются")
+                raise ValueError("The device record and the peer have different keys.")
             record.update(
                 ip=str(ipaddress.IPv4Interface(peer["AllowedIPs"])), psk=key(peer["PresharedKey"])
             )
             if not record["ip"].endswith("/32"):
-                raise ValueError("Для гостя нужен один внутренний IPv4")
+                raise ValueError("Each guest needs one internal IPv4 address.")
         if name.casefold() in records or public in public_keys or record.get("ip") in addresses:
-            raise ValueError("Повторяющееся имя, ключ или адрес гостевого устройства")
+            raise ValueError("Duplicate guest name, key or address.")
         public_keys.add(public)
         if "ip" in record:
             addresses.add(record["ip"])
         records[name.casefold()] = record
     if render_records(records) != body:
-        raise ValueError("Блок гостей изменён вручную. Существующие настройки сохранены.")
+        raise ValueError("The guest section was edited manually. Check its entries on B.")
     return before, records, after
 
 
@@ -141,15 +140,15 @@ def peer_networks(text):
 
 
 def select_pool(existing, occupied):
-    available = [ipaddress.ip_network(f"10.91.73.{1 << (32-n)}/{n}") for n in range(25, 31)]
+    available = [ipaddress.ip_network(f"10.91.73.{1 << (32 - n)}/{n}") for n in range(25, 31)]
     if existing:
         if existing not in available:
-            raise ValueError("Неизвестная гостевая подсеть")
+            raise ValueError("Unrecognized guest subnet.")
         available = [existing]
     for pool in available:
         if not any(net.version == 4 and net.overlaps(pool) for net in occupied):
             return pool
-    raise ValueError("Гостевая подсеть пересекается с адресами другого пользователя")
+    raise ValueError("The guest subnet overlaps another peer's addresses.")
 
 
 def firewall_rules(table, iface, wan, exit_ip, pool):
@@ -177,7 +176,7 @@ def replace(path, old, new, backups):
     if old == new:
         return
     if path.is_symlink() or path.read_bytes() != old.encode():
-        raise RuntimeError(f"{path.name} изменился во время операции. Повторите команду.")
+        raise RuntimeError(f"{path.name} changed during the operation. Try again.")
     backups.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=backups, prefix=path.name + ".", delete=False) as backup:
         backup.write(old.encode())
@@ -205,7 +204,7 @@ def replace(path, old, new, backups):
 class Guests:
     def __init__(self, request):
         if os.geteuid() != 0 or Path("/etc/machine-id").read_text().strip() != request["machine"]:
-            raise RuntimeError("Не совпал идентификатор B или нет прав root")
+            raise RuntimeError("Server B's identity changed or root privileges are unavailable.")
         legacy = request["layout"] == "legacy"
         if legacy:
             self.base = Path("/opt/personal-vpn")
@@ -214,7 +213,7 @@ class Guests:
         else:
             self.base = Path("/opt/two-vps-vpn")
             if json.loads((self.base / "deployment.json").read_text())["role"] != "B":
-                raise ValueError("Для выдачи доступа нужен сервер B")
+                raise ValueError("Issue profiles on server B.")
             self.iface, self.table = "tvclient0", "two_vps_vpn"
             self.path, self.firewall = self.base / "etc/client.conf", self.base / "etc/firewall.nft"
         self.awg = self.base / "bin/awg"
@@ -237,11 +236,11 @@ class Guests:
             if any(a["local"] == exit_ip for a in link["addr_info"])
         ]
         if len(matches) != 1 or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", matches[0]):
-            raise ValueError("Не удалось определить внешний интерфейс B")
+            raise ValueError("Could not find B's external network interface.")
         text = self.firewall.read_bytes().decode()
         pools = re.findall(r"^" + re.escape(POOL_TAG) + r"(\S+)$", text, re.M)
         if len(pools) > 1:
-            raise ValueError("В сетевом экране несколько гостевых подсетей")
+            raise ValueError("The firewall contains multiple guest subnets.")
         owned = {r["public"]: r.get("ip") for r in self.records.values()}
         occupied = [net for nets in self.unmanaged.values() for net in nets]
         occupied += [
@@ -250,7 +249,7 @@ class Guests:
         pool = select_pool(ipaddress.ip_network(pools[0]) if pools else None, occupied)
         block = firewall_rules(self.table, self.iface, matches[0], exit_ip, pool)
         if pools and text.count(block) != 1:
-            raise ValueError("Гостевые правила на диске изменены вручную")
+            raise ValueError("The guest firewall rules were edited manually.")
         found = []
         for chain, count in zip(CHAINS, (1, 2, 1)):
             result = subprocess.run(
@@ -265,10 +264,10 @@ class Guests:
                     or len(rules) != count
                     or any(r.get("comment") != "two-vps-vpn guests" for r in rules)
                 ):
-                    raise ValueError("Имя цепочки сетевого экрана уже занято: " + chain)
+                    raise ValueError("Firewall chain name already in use: " + chain)
                 found.append(chain)
         if found and len(found) != len(CHAINS):
-            raise ValueError("На B присутствует только часть гостевых правил")
+            raise ValueError("Some guest firewall rules are missing on B.")
         if not found:
             capture("nft", "-c", "-f", "-", data=block)
             if not pools:
@@ -288,7 +287,7 @@ class Guests:
     def remove_live(self, item, live):
         public = item["public"]
         if public in self.unmanaged:
-            raise ValueError("Гостевой ключ совпал с отдельно настроенным пользователем")
+            raise ValueError("This guest key also belongs to a separately configured peer.")
         if live is not None and public in live:
             capture(self.awg, "set", self.iface, "peer", public, "remove")
 
@@ -315,34 +314,34 @@ class Guests:
         if action == "revoke":
             if item:
                 if active and item["public"] != req["public"]:
-                    raise ValueError("Доступ был перевыпущен. Повторите отзыв для нового ключа.")
-                if item["public"] in self.unmanaged:
                     raise ValueError(
-                        "Этот ключ принадлежит также отдельно настроенному пользователю"
+                        "This device was reissued. Review it before revoking its new key."
                     )
+                if item["public"] in self.unmanaged:
+                    raise ValueError("This key also belongs to a separately configured peer.")
                 if active:
                     self.records[name.casefold()] = {"name": item["name"], "public": item["public"]}
                     self.persist()
                 self.remove_live(item, live)
             return {"revoked": active}
         if action != "share" or live is None:
-            raise ValueError("Для выдачи файла AmneziaWG должен работать на B")
+            raise ValueError("AmneziaWG must be running on B before a profile can be issued.")
         public = key(req["public"])
         if public in self.unmanaged or (active and item["public"] != public):
-            raise ValueError("Имя или ключ уже используются. Выберите другое имя устройства.")
+            raise ValueError("This name or key is already in use. Choose another device name.")
         if not active and (
             public in live or any(r["public"] == public for r in self.records.values())
         ):
-            raise ValueError("Для нового доступа нужен новый ключ")
+            raise ValueError("A newly issued profile needs a fresh key.")
         fields = config(re.split(r"(?mi)^\s*\[Peer\]\s*$", self.original, maxsplit=1)[0])[
             "Interface"
         ]
         options = {k: v for k, v in fields.items() if k in OPTIONS}
         server_public = key(capture(self.awg, "show", self.iface, "public-key"))
         if server_public != capture(self.awg, "pubkey", data=fields["PrivateKey"] + "\n"):
-            raise ValueError("Ключ интерфейса B отличается от сохранённой конфигурации")
+            raise ValueError("B's running interface key differs from the saved configuration.")
         if capture(self.awg, "show", self.iface, "listen-port") != str(req["port"]):
-            raise ValueError("Реле и AmneziaWG указывают на разные UDP-порты B")
+            raise ValueError("The relay and AmneziaWG specify different UDP ports on B.")
         if item and not active:
             self.remove_live(item, live)
             live.pop(item["public"], None)
@@ -353,7 +352,9 @@ class Guests:
                 (str(ip) + "/32" for ip in pool.hosts() if str(ip) + "/32" not in used), None
             )
             if not address:
-                raise ValueError("Все адреса гостевой подсети заняты")
+                raise ValueError(
+                    "The guest subnet is full. Revoke an unused device to free an address."
+                )
             item = {
                 "name": name,
                 "public": public,
@@ -363,7 +364,7 @@ class Guests:
             self.records[name.casefold()] = item
             self.persist()
         if ipaddress.ip_interface(item["ip"]).ip not in pool:
-            raise ValueError("Адрес гостя вне управляемой подсети")
+            raise ValueError("The device address is outside the managed guest subnet.")
         if public not in live:
             capture(
                 self.awg,
@@ -378,7 +379,7 @@ class Guests:
                 data=item["psk"] + "\n",
             )
         elif live[public] != [ipaddress.ip_network(item["ip"])]:
-            raise ValueError("Работающий пир отличается от сохранённого, проверьте настройки B")
+            raise ValueError("The active peer differs from its saved configuration. Check B.")
         return {
             "name": item["name"],
             "ip": item["ip"],
@@ -389,6 +390,8 @@ class Guests:
 
 
 if __name__ == "__main__":
+    import fcntl
+
     os.umask(0o077)
     try:
         request = json.loads(sys.argv[1])
@@ -397,9 +400,7 @@ if __name__ == "__main__":
             print(json.dumps(Guests(request).process(request)))
     except (ValueError, OSError, RuntimeError, KeyError, configparser.Error) as exc:
         # ConfigParser messages occasionally quote the offending config line.
-        print(
-            "Ошибка на B:",
-            "некорректная конфигурация" if isinstance(exc, configparser.Error) else str(exc),
-            file=sys.stderr,
+        reason = (
+            "Invalid AmneziaWG configuration." if isinstance(exc, configparser.Error) else str(exc)
         )
-        sys.exit(1)
+        print(json.dumps({"error": "Server B: " + reason}))

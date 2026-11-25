@@ -3,6 +3,7 @@
 import io
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import re
 import select
@@ -34,8 +35,10 @@ def network_failure(message):
 class Host:
     def __init__(self, role, name, port, config, sock, batch):
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./@:\[\]-]*", name) or "/" in name:
-            raise ValueError("Укажите псевдоним SSH или адрес user@host")
+            raise ValueError("Enter an SSH alias or user@host address.")
         self.role, self.name = role, name
+        self.port = port
+        self.multiplex = os.name != "nt"
         self.ssh = [
             "ssh",
             "-T",
@@ -47,13 +50,16 @@ class Host:
             "ConnectTimeout=12",
             "-o",
             "ServerAliveInterval=15",
-            "-o",
-            "ControlMaster=auto",
-            "-o",
-            "ControlPersist=40",
-            "-S",
-            str(Path(sock) / role),
         ]
+        if self.multiplex:
+            self.ssh += [
+                "-o",
+                "ControlMaster=auto",
+                "-o",
+                "ControlPersist=40",
+                "-S",
+                str(Path(sock) / role),
+            ]
         if batch:
             self.ssh += ["-o", "BatchMode=yes"]
         if port:
@@ -84,11 +90,18 @@ class Host:
             if result.returncode == 255 and network_failure(message):
                 if via:
                     print(
-                        "Прямой SSH к A недоступен. Подключаюсь к A через SSH сервера B.",
+                        "Direct SSH to A is unavailable. Connecting through B.",
                         flush=True,
                     )
-                    jump = shlex.join([*via.ssh, "-W", "[%h]:%p", via.name])
-                    self.ssh.extend(["-o", "ProxyCommand=" + jump])
+                    if self.multiplex:
+                        jump = shlex.join([*via.ssh, "-W", "[%h]:%p", via.name])
+                        self.ssh.extend(["-o", "ProxyCommand=" + jump])
+                    else:
+                        user, at, host = via.name.rpartition("@")
+                        if ":" in host and not host.startswith("["):
+                            host = "[" + host + "]"
+                        target = user + at + host + (f":{via.port}" if via.port else "")
+                        self.ssh.extend(["-J", target])
                 else:
                     time.sleep(2)
                 result = subprocess.run(self.command(shell), stdout=subprocess.PIPE, **kw)
@@ -98,7 +111,7 @@ class Host:
             result = subprocess.run(self.command(shell), stdout=subprocess.PIPE, **kw)
         if result.returncode:
             raise RuntimeError(
-                f"{self.role} ({self.name}): команда по SSH завершилась с кодом {result.returncode}"
+                f"{self.role} ({self.name}): SSH exited with code {result.returncode}"
             )
         return result.stdout
 
@@ -131,7 +144,7 @@ class Host:
                     "B: не обнаружен трафик " + protocol.upper() + " от IPv6 сервера A"
                 )
             print(
-                f'B принял {protocol.upper()} с {plan["a6"]} на [{plan["b6"]}]:{plan["b"+protocol]}',
+                f'B принял {protocol.upper()} с {plan["a6"]} на [{plan["b6"]}]:{plan["b" + protocol]}',
                 flush=True,
             )
         finally:
@@ -168,6 +181,8 @@ class Host:
         return json.loads(lines[0][5:])
 
     def close(self):
+        if not self.multiplex:
+            return
         subprocess.run(
             [*self.ssh, "-O", "exit", self.name],
             stdin=subprocess.DEVNULL,

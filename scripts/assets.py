@@ -1,6 +1,5 @@
 """Fetch pinned releases and build the official AmneziaWG module on the controller."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +10,8 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+
+from controller import local_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = json.loads((ROOT / "versions.json").read_text())
@@ -97,8 +98,7 @@ def ensure(cache):
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = cache / fingerprint.hexdigest()[:20]
     expected_names = {"awg", "amneziawg-go", "xray", "xray-local", "probe"}
-    with (cache / ".build.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with local_lock(cache / ".build.lock"):
         marker = folder / "manifest.json"
         if marker.is_file():
             hashes = json.loads(marker.read_text())

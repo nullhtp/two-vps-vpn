@@ -1,0 +1,316 @@
+"""Exercise the same access commands and TUI flows on each controller OS."""
+
+from contextlib import nullcontext, redirect_stdout
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import access_tui
+import cli
+from controller import local_lock, prepare_state
+from guest_node import config
+from guests import device_names, names_from_file, numbered_names
+from plan import pair_id
+from transport import Host
+
+
+class ServerPair:
+    """Simulate SSH replies only. The real controller writes and reopens the profiles."""
+
+    def __init__(self):
+        self.plan = dict(a4="192.0.2.1", b4="192.0.2.2", b6="2001:db8::2", audp=1234, budp=1234)
+        self.peers = {}
+        self.keys = 0
+        self.discoveries = []
+        self.disconnect_once = None
+        self.pair = pair_id({"machine": "A"}, {"machine": "B"})
+
+    def host(self, role, *_):
+        def read(script, *args, **_):
+            if script == "discover.py":
+                self.discoveries.append(role)
+                return dict(
+                    machine=role,
+                    legacy_present=False,
+                    legacy=None,
+                    complete=True,
+                    owned={
+                        "role": role,
+                        "format": 1,
+                        "pair": self.pair,
+                        "plan": self.plan,
+                        "client_public": "owner",
+                    },
+                )
+            req = json.loads(args[0])
+            action = req["action"]
+            if action == "list":
+                return {"names": [p["name"] for p in self.peers.values()]}
+            name = req["name"]
+            folded = name.casefold()
+            if action == "get":
+                return {"public": self.peers.get(folded, {}).get("public")}
+            if action == "keygen":
+                self.keys += 1
+                return {"private": f"test-private-{self.keys}", "public": f"public-{self.keys}"}
+            if action == "revoke":
+                return {"revoked": self.peers.pop(folded, None) is not None}
+            if action == "share":
+                peer = self.peers.setdefault(
+                    folded,
+                    dict(
+                        name=name,
+                        public=req["public"],
+                        ip=f"10.91.73.{129 + len(self.peers)}/32",
+                        psk=base64.b64encode(hashlib.sha256(name.encode()).digest()).decode(),
+                        options={"Jc": 5},
+                        server_public="test-server",
+                    ),
+                )
+                if name == self.disconnect_once:
+                    self.disconnect_once = None
+                    raise RuntimeError("SSH connection lost after registration")
+                return peer
+            raise AssertionError(action)
+
+        return Mock(read=read)
+
+
+class AccessTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.state = self.folder / "state"
+        self.remote = ServerPair()
+
+    def command(self, *args):
+        argv = ["vpn", *args, "--a", "entry", "--b", "exit", "--state-dir", str(self.state)]
+        output = io.StringIO()
+        with (
+            patch.object(sys, "argv", argv),
+            patch("cli.Host", self.remote.host),
+            redirect_stdout(output),
+        ):
+            try:
+                cli.main()
+            except SystemExit as exc:
+                return exc.code, output.getvalue()
+        return 0, output.getvalue()
+
+    def test_names_validate_before_ssh(self):
+        self.assertEqual(numbered_names("Team", 3, 9), ["Team-09", "Team-10", "Team-11"])
+        for amount in (0, -1, 127):
+            with self.assertRaises(ValueError):
+                numbered_names("Team", amount)
+        source = self.folder / "devices.txt"
+        source.write_bytes("\ufeff  Анна  Phone\r\n\r\nАННА Phone\r\nLaptop\r\n".encode())
+        self.assertEqual(names_from_file(source), ["Анна Phone", "Laptop"])
+        source.write_text("First\n../invalid\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Line 2"):
+            self.command("share-batch", str(source))
+        self.assertEqual(self.remote.discoveries, [])
+        self.assertEqual(self.remote.peers, {})
+        self.assertEqual(device_names(["a", "Ａ", "b"]), ["a", "b"])
+
+    def test_create_resume_after_disconnect_and_revoke(self):
+        names = self.folder / "names.txt"
+        names.write_text("Ира Phone\nTeam-01\nCON\n", encoding="utf-8")
+        self.remote.disconnect_once = "Team-01"
+        code, out = self.command("share-batch", str(names))
+        self.assertEqual(code, 1)
+        self.assertIn("Created 1   Reopened 0   Failed 1   Not attempted 1", out)
+        self.assertIn("Not attempted: CON", out)
+        self.assertEqual(self.remote.discoveries, ["B", "A"])
+        first = next(self.state.glob("access/*/profiles/*/VPN.conf"))
+        saved = first.read_bytes()
+        code, out = self.command("share-batch", str(names))
+        self.assertEqual(code, 0)
+        self.assertIn("Created 1   Reopened 2   Failed 0", out)
+        self.assertNotIn("test-private", out)
+        self.assertEqual(first.read_bytes(), saved)
+        paths = list(self.state.glob("access/*/profiles/*/VPN.conf"))
+        profiles = [config(p.read_text(encoding="utf-8")) for p in paths]
+        self.assertEqual({p["Peer"]["Endpoint"] for p in profiles}, {"192.0.2.1:1234"})
+        for section, field in (
+            ("Interface", "Address"),
+            ("Interface", "PrivateKey"),
+            ("Peer", "PresharedKey"),
+        ):
+            self.assertEqual(len({p[section][field] for p in profiles}), 3)
+        if os.name != "nt":
+            self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in paths))
+        else:
+            self.assertTrue(any(p.parent.name == "_CON" for p in paths))
+            # Inspect a real profile ACL, including inherited read rights.
+            check = (
+                "$acl = Get-Acl -LiteralPath $env:TVPN_TEST_FILE; "
+                "$ids = $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]); "
+                "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+                "if (-not $ids -or ($ids | Where-Object { $_.IdentityReference.Value -ne $me })) { exit 1 }"
+            )
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command", check],
+                env={**os.environ, "TVPN_TEST_FILE": str(first)},
+                check=True,
+            )
+        code, out = self.command("users")
+        self.assertEqual((code, set(out.splitlines())), (0, {"Ира Phone", "Team-01", "CON"}))
+        self.assertEqual(self.command("revoke", "team-01")[0], 0)
+        self.assertEqual(set(self.remote.peers), {"ира phone", "con"})
+        self.assertEqual(len(list(self.state.glob("access/*/profiles/*/VPN.conf"))), 2)
+
+    def test_foreign_profile_does_not_block_other_devices(self):
+        self.remote.peers["team-01"] = {"name": "Team-01", "public": "another-issuer"}
+        code, out = self.command("share-batch", "--prefix", "Team", "--count", "2")
+        self.assertEqual(code, 1)
+        self.assertIn("issuing computer", out)
+        self.assertIn("Created 1   Reopened 0   Failed 1", out)
+        self.assertEqual(self.remote.peers["team-01"]["public"], "another-issuer")
+
+    def test_tui_paste_preview_cancel_and_confirm(self):
+        keys = iter(["4", "2", "4", "2", "q"])
+        lines = iter(["alpha", "beta", ".", "n", "alpha", "beta", "ALPHA", ".", "y", ""])
+        output = io.StringIO()
+        with (
+            patch("access_tui.read_key", side_effect=lambda: next(keys)),
+            patch("builtins.input", side_effect=lambda *a: next(lines)),
+            patch("access_tui.terminal_display", return_value=nullcontext(True)),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(sys.stdout, "isatty", return_value=True),
+        ):
+            # command() captures stdout, so make its output stream behave like a real terminal.
+            output.isatty = lambda: True
+            args = ["vpn", "access", "--a", "entry", "--b", "exit", "--state-dir", str(self.state)]
+            with (
+                patch.object(sys, "argv", args),
+                patch("cli.Host", self.remote.host),
+                redirect_stdout(output),
+            ):
+                cli.main()
+        self.assertEqual(self.remote.discoveries, ["B", "A"])
+        self.assertEqual(set(self.remote.peers), {"alpha", "beta"})
+        self.assertIn("Review 2 device names", output.getvalue())
+        self.assertIn("Created 2", output.getvalue())
+        self.assertNotIn("test-private", output.getvalue())
+
+    def test_search_and_default_revoke_confirmation(self):
+        with (
+            patch("access_tui.read_key", side_effect=["/", "\r"]),
+            patch("builtins.input", return_value="TWO"),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                access_tui.Screen(True).choose("Devices", ["One", "Two"], searchable=True), 1
+            )
+        api = Mock(return_value=["Two"])
+        with (
+            patch("access_tui.terminal_display", return_value=nullcontext(True)),
+            patch("access_tui.read_key", side_effect=["3", "\r", "\r", "q"]),
+            redirect_stdout(io.StringIO()),
+        ):
+            access_tui.run(api)
+        api.assert_called_once_with("users")
+
+    def test_portable_lock_and_ssh_options(self):
+        prepare_state(self.state)
+        lock = self.state / ".lock"
+        code = (
+            "import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+            "from controller import local_lock; print('waiting',flush=True); "
+            "\nwith local_lock(Path(sys.argv[2])): print('acquired',flush=True)"
+        )
+        with local_lock(lock):
+            with subprocess.Popen(
+                [sys.executable, "-c", code, str(ROOT / "scripts"), str(lock)],
+                stdout=subprocess.PIPE,
+                text=True,
+            ) as child:
+                self.assertEqual(child.stdout.readline().strip(), "waiting")
+                try:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        child.wait(timeout=0.25)
+                finally:
+                    child.terminate()
+        with local_lock(lock):
+            pass
+        h = Host("B", "exit", 2222, None, self.folder, True)
+        self.assertEqual("-S" in h.ssh, os.name != "nt")
+        self.assertIn("BatchMode=yes", h.ssh)
+        if shutil.which("ssh"):
+            options = subprocess.check_output([*h.ssh, "-G", "example.invalid"], text=True)
+            self.assertIn("port 2222", options)
+
+    def test_open_and_quit_in_a_native_terminal(self):
+        if os.name == "nt":
+            # A CI step has redirected stdio. Give the program its own native Windows console.
+            code = (
+                "import msvcrt, runpy, sys; "
+                "sys.stdin = open('CONIN$', encoding='utf-8'); "
+                "sys.stdout = open('CONOUT$', 'w', encoding='utf-8', buffering=1); "
+                "assert sys.stdin.isatty() and sys.stdout.isatty(); "
+                "sys.argv = ['vpn', 'access']; msvcrt.ungetwch('q'); runpy.run_path('vpn')"
+            )
+            subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=ROOT,
+                timeout=12,
+                check=True,
+                creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+            return
+        import pty
+        import select
+        import time
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        child = subprocess.Popen(
+            [sys.executable, "vpn", "access"],
+            cwd=ROOT,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env={**os.environ, "TERM": "xterm"},
+        )
+        try:
+
+            def wait_for(marker):
+                deadline = time.monotonic() + 5
+                data = b""
+                while marker not in data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                        self.fail(f"Terminal did not display {marker!r}: {data[-200:]!r}")
+                    data += os.read(master, 8192)
+
+            wait_for(b"Esc/Q Quit")
+            for _ in range(3):
+                os.write(master, b"\x1b[B")
+                wait_for(b"Esc/Q Quit")
+            os.write(master, b"\r")
+            wait_for(b"Esc/Q Back")
+            os.write(master, b"2")
+            wait_for(b"Finish with a single dot")
+            os.write(master, b"One\rTwo\r.\r")
+            wait_for(b"Issue these profiles?")
+            os.write(master, b"n\r")
+            wait_for(b"Esc/Q Quit")
+            os.write(master, b"q")
+            self.assertEqual(child.wait(timeout=5), 0)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
