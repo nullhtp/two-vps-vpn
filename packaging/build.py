@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "--collect-all",
             "segno",
             "--hidden-import",
-            "cryptography.hazmat.primitives.kdf.scrypt",
+            "Cryptodome.Cipher._mode_gcm",
             "--distpath",
             str(temp / "dist"),
             "--workpath",

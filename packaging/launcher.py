@@ -15,14 +15,13 @@ if sys.platform == "win32":
 if sys.argv[1:] == ["--self-test"]:
     import segno
     from assets import ROOT
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
     from guest_qr import chunks
-    from portable import MAGIC
+    from portable import MAGIC, cipher
 
-    key = Scrypt(salt=bytes(16), length=32, n=16384, r=8, p=1).derive(b"build self test")
-    aes = AESGCM(key)
-    assert aes.decrypt(bytes(12), aes.encrypt(bytes(12), b"ok", MAGIC), MAGIC) == b"ok"
+    header = MAGIC + bytes(28)
+    aes = cipher(ROOT, "build self test", header)
+    data, tag = aes.encrypt_and_digest(b"ok")
+    assert cipher(ROOT, "build self test", header).decrypt_and_verify(data, tag) == b"ok"
     assert segno.make(chunks(b"sample")[0]).png_data_uri().startswith("data:image/png;")
     assert all(
         (ROOT / path).is_file()

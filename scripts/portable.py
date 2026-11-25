@@ -92,12 +92,16 @@ def host_data(data):
     ).encode()
 
 
-def cipher(root, password, salt):
-    library("cryptography", root)
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+def cipher(root, password, header):
+    library("Cryptodome", root)
+    from Cryptodome.Cipher import AES
+    from Cryptodome.Protocol.KDF import scrypt
 
-    return AESGCM(Scrypt(salt=salt, length=32, n=2**16, r=8, p=1).derive(password.encode("utf-8")))
+    salt, nonce = header[len(MAGIC) : -12], header[-12:]
+    key = scrypt(password.encode("utf-8"), salt, key_len=32, N=2**16, r=8, p=1)
+    aes = AES.new(key, AES.MODE_GCM, nonce=nonce, mac_len=16)
+    aes.update(header)
+    return aes
 
 
 def gather(root, extra):
@@ -160,14 +164,16 @@ def export_backup(root, path, password, extra=None):
         files = gather(root, extra)
         salt, nonce = os.urandom(16), os.urandom(12)
         header = MAGIC + salt + nonce
-        ciphertext = cipher(root, password, salt).encrypt(nonce, json.dumps(files).encode(), header)
+        ciphertext, tag = cipher(root, password, header).encrypt_and_digest(
+            json.dumps(files).encode()
+        )
         path = Path(path).expanduser()
         with tempfile.TemporaryDirectory(dir=path.parent) as temp:
             stage = Path(temp) / "backup"
             with stage.open("xb") as f:
                 if os.name != "nt":
                     os.fchmod(f.fileno(), 0o600)
-                f.write(header + ciphertext)
+                f.write(header + ciphertext + tag)
                 f.flush()
                 os.fsync(f.fileno())
             try:
@@ -231,13 +237,12 @@ def restore_backup(root, path, password):
     prepare_state(root)
     with local_lock(root / ".lock"):
         finish_restore(root)
-        aes = cipher(root, password, data[len(MAGIC) : size - 12])
-        from cryptography.exceptions import InvalidTag
-
+        aes = cipher(root, password, data[:size])
         try:
-            files = json.loads(aes.decrypt(data[size - 12 : size], data[size:], data[:size]))
-        except InvalidTag:
+            plaintext = aes.decrypt_and_verify(data[size:-16], data[-16:])
+        except ValueError:
             raise ValueError("Incorrect password or damaged backup.") from None
+        files = json.loads(plaintext)
         if not isinstance(files, dict) or not 0 < len(files) <= 10000:
             raise ValueError("Invalid backup file list.")
         with tempfile.TemporaryDirectory(dir=root) as temp:

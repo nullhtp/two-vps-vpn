@@ -128,14 +128,28 @@ class OperatorFeatures(unittest.TestCase):
         self.assertIn("relay on A", explain({"A": True, "B": False}, False))
         self.assertIn("credentials", explain({"A": True, "B": True}, False))
 
+    def test_restore_previous_aesgcm_format(self):
+        try:
+            import Cryptodome
+        except ImportError:
+            self.skipTest("Crypto backend installed in native CI.")
+        # PyCA AESGCM + scrypt vector with public test credentials.
+        encoded = "VFZQTi1CQUNLVVABAAECAwQFBgcICQoLDA0ODwABAgMEBQYHCAkKCyP6q5fmX5VfBPhUWXAqXNgUhIF6vsz5Pa5ta/mf+gYb9TDiE+y0jQ4F5R81DckkhXgVWhBNgrt6WCz8XtIVJpjTedVqSF/wBnQkN0aaRhnxG7tbR6yC"
+        with tempfile.TemporaryDirectory() as t, patch("portable.library", return_value=Cryptodome):
+            base = Path(t)
+            archive = base / "previous.tvpn"
+            archive.write_bytes(base64.b64decode(encoded))
+            self.assertEqual(restore_backup(base / "new", archive, "previous format test"), 1)
+            self.assertEqual(json.loads((base / "new/hosts.json").read_text())["a"], "root@a.test")
+
     def test_restore_and_conflicts(self):
         try:
-            import cryptography
+            import Cryptodome
         except ImportError:
             self.skipTest("Crypto backend installed in native CI.")
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("portable.library", return_value=cryptography),
+            patch("portable.library", return_value=Cryptodome),
         ):
             folder = Path(tmp)
             source, dest = folder / "source", folder / "dest"
