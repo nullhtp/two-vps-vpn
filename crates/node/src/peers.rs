@@ -5,7 +5,10 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use vpn_domain::{
     deployment::{Access, Device, NodeConfig, PeerLink, AWG_PORT, LINK_PORT},
     keys,
@@ -22,8 +25,19 @@ struct Peer {
     owner: bool,
 }
 type Peers = BTreeMap<String, Peer>;
-fn load(d: &Disk) -> Result<Peers> {
-    Ok(d.maybe("peers.json")?.unwrap_or_default())
+#[derive(Default, Serialize, Deserialize)]
+struct Registry {
+    active: Peers,
+    revoked: BTreeSet<String>,
+}
+fn load(d: &Disk) -> Result<Registry> {
+    if let Some(saved) = d.maybe("devices.json")? {
+        return Ok(saved);
+    }
+    let mut active: Peers = d.maybe("peers.json")?.unwrap_or_default();
+    let revoked: BTreeSet<String> = d.maybe("revoked.json")?.unwrap_or_default();
+    active.retain(|_, p| !revoked.contains(&p.public));
+    Ok(Registry { active, revoked })
 }
 pub fn subnets(role: Role) -> (&'static str, &'static str) {
     match role {
@@ -78,29 +92,31 @@ fn sync(d: &Disk, role: Role, id: &Identity, peers: &Peers) -> Result<()> {
     Ok(())
 }
 pub fn recover(d: &Disk, c: &NodeConfig, id: &Identity) -> Result<()> {
-    sync(d, c.role, id, &load(d)?)
+    sync(d, c.role, id, &load(d)?.active)
 }
 pub fn issue(d: &Disk, c: &NodeConfig, n: &str, public: &str, existing: bool) -> Result<Access> {
     ensure!(keys::valid_key(public), "Invalid AmneziaWG key");
     let name = DeviceName::parse(n)?;
     let key = name.folded();
     let owner = key == "owner";
-    let mut peers = load(d)?;
-    let revoked: std::collections::BTreeSet<String> = d.maybe("revoked.json")?.unwrap_or_default();
+    let mut registry = load(d)?;
     ensure!(
-        !revoked.contains(public),
+        !registry.revoked.contains(public),
         "This key was revoked. Create a fresh device key."
     );
-    let reopened = peers.contains_key(&key);
+    let reopened = registry.active.contains_key(&key);
     ensure!(
         !existing || reopened,
         "This device was revoked. Refresh Devices."
     );
     ensure!(
-        !peers.iter().any(|(k, p)| k != &key && p.public == public),
+        !registry
+            .active
+            .iter()
+            .any(|(k, p)| k != &key && p.public == public),
         "This key already belongs to another device."
     );
-    if let Some(old) = peers.get(&key) {
+    if let Some(old) = registry.active.get(&key) {
         ensure!(
             old.public == public,
             "This name already belongs to a different device key."
@@ -110,10 +126,10 @@ pub fn issue(d: &Disk, c: &NodeConfig, n: &str, public: &str, existing: bool) ->
             2
         } else {
             (3..=254)
-                .find(|i| peers.values().all(|p| p.slot != *i))
+                .find(|i| registry.active.values().all(|p| p.slot != *i))
                 .context("This address pool is full.")?
         };
-        peers.insert(
+        registry.active.insert(
             key.clone(),
             Peer {
                 name: name.to_string(),
@@ -123,11 +139,11 @@ pub fn issue(d: &Disk, c: &NodeConfig, n: &str, public: &str, existing: bool) ->
                 psk: keys::psk()?,
             },
         );
-        d.put("peers.json", &peers)?;
+        d.put("devices.json", &registry)?;
     }
     let id: Identity = d.read("identity.json")?;
-    sync(d, c.role, &id, &peers)?;
-    let p = &peers[&key];
+    sync(d, c.role, &id, &registry.active)?;
+    let p = &registry.active[&key];
     Ok(Access {
         name: p.name.clone(),
         address: address(c.role, p.slot, owner),
@@ -140,24 +156,21 @@ pub fn issue(d: &Disk, c: &NodeConfig, n: &str, public: &str, existing: bool) ->
 }
 pub fn revoke(d: &Disk, c: &NodeConfig, n: &str, public: &str) -> Result<bool> {
     let name = DeviceName::parse(n)?;
-    let mut peers = load(d)?;
+    let mut registry = load(d)?;
     let key = name.folded();
     ensure!(key != "owner", "The owner profile must be kept.");
-    if let Some(p) = peers.get(&key) {
+    if let Some(p) = registry.active.get(&key) {
         ensure!(
             p.public == public,
             "This profile changed. Refresh Devices before revoking access."
         );
     }
-    if peers.contains_key(&key) {
-        let mut revoked: std::collections::BTreeSet<String> =
-            d.maybe("revoked.json")?.unwrap_or_default();
-        revoked.insert(public.to_owned());
-        d.put("revoked.json", &revoked)?;
+    let removed = registry.active.remove(&key).is_some();
+    if removed {
+        registry.revoked.insert(public.to_owned());
+        d.put("devices.json", &registry)?;
     }
-    let removed = peers.remove(&key).is_some();
-    d.put("peers.json", &peers)?;
-    sync(d, c.role, &d.read("identity.json")?, &peers)?;
+    sync(d, c.role, &d.read("identity.json")?, &registry.active)?;
     Ok(removed)
 }
 pub fn devices(d: &Disk) -> Result<Vec<Device>> {
@@ -172,6 +185,7 @@ pub fn devices(d: &Disk) -> Result<Vec<Device>> {
         }
     }
     Ok(load(d)?
+        .active
         .into_values()
         .map(|p| Device {
             seen: *stamps.get(&p.public).unwrap_or(&0),

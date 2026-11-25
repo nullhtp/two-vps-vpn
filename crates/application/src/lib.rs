@@ -96,11 +96,11 @@ impl Stack {
                 .with_context(|| format!("Server {role} needs Docker Engine and Compose v2"))?;
             remote.call("stage", &plan_data)?;
             let id = remote.call("image-present", &[]).unwrap_or_default();
-            if id.trim_ascii() != image.id.as_bytes() {
+            if !image.matches(&id) {
                 remote.file("image-load", &image.path)?;
             }
             ensure!(
-                remote.call("image-present", &[])?.trim_ascii() == image.id.as_bytes(),
+                image.matches(&remote.call("image-present", &[])?),
                 "Server {role} loaded a different image"
             );
             remote.call("relay", compose::relay_config(&p, role).as_bytes())?;

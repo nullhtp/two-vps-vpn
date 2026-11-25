@@ -8,6 +8,23 @@ stack=/opt/vpn-access-containers
 project=vpn-access-v2
 compose() { docker compose --project-name "$project" -f "$stack/compose.json" "$@"; }
 owned() { test -f "$stack/.vpn-access-v2" && test "$(cat "$stack/.vpn-access-v2")" = "$project"; }
+replace_config() {
+  name=$1
+  mode=$2
+  owned || return 3
+  final="$stack/$name"
+  if test -f "$final" && cmp -s "$work/in" "$final"; then return 0; fi
+  next=$(mktemp "$stack/.$name.XXXXXXXX") || return 1
+  if ! install -m "$mode" "$work/in" "$next"; then rm -f "$next"; return 1; fi
+  if test "$name" = compose.json && ! docker compose --project-name "$project" -f "$next" config --quiet; then
+    rm -f "$next"; return 1
+  fi
+  if test -f "$final"; then
+    mkdir -p -m 700 "$stack/backups" || return 1
+    copy=$(mktemp "$stack/backups/$name.XXXXXXXX") && cp -p "$final" "$copy" || return 1
+  fi
+  mv "$next" "$final"
+}
 manage() {
   case "$1" in
     machine) cat /etc/machine-id ;;
@@ -34,10 +51,10 @@ manage() {
     image-load) docker image load --input "$work/in" ;;
     image-present) docker image inspect vpn-access-node:2.0.0 --format '{{.Id}}' ;;
     stage)
-      if test -e "$stack"; then owned || return 3; else mkdir -m 700 "$stack" && printf '%s' "$project" > "$stack/.vpn-access-v2" || return 1; fi
+      if test -e "$stack"; then owned || return 3; else test -z "$(docker ps -aq --filter label=com.docker.compose.project=$project)" || return 3; mkdir -m 700 "$stack" && printf '%s' "$project" > "$stack/.vpn-access-v2" || return 1; fi
       if test -e "$stack/deployment.json"; then cmp -s "$work/in" "$stack/deployment.json" || return 4; else install -m 600 "$work/in" "$stack/deployment.new" && mv "$stack/deployment.new" "$stack/deployment.json"; fi ;;
-    manifest) owned && install -m 600 "$work/in" "$stack/compose.new" && docker compose --project-name "$project" -f "$stack/compose.new" config --quiet && mv "$stack/compose.new" "$stack/compose.json" ;;
-    relay) owned && install -m 644 "$work/in" "$stack/relay.new" && mv "$stack/relay.new" "$stack/relay.conf" ;;
+    manifest) replace_config compose.json 600 ;;
+    relay) replace_config relay.conf 644 ;;
     init) owned && compose run --rm --no-deps -T gateway rpc < "$work/in" ;;
     validate)
       owned && compose run --rm --no-deps -T --entrypoint xray gateway run -test -config /etc/vpn-xray/config.json &&

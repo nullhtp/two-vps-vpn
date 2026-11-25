@@ -11,12 +11,12 @@ import datetime
 import hashlib
 import ipaddress
 import json
-from pathlib import Path
 import subprocess
 import tempfile
 import time
-from urllib.parse import parse_qs, urlsplit
 import uuid
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 NODE = "vpn-access-node:2.0.0"
 HOST = "vpn-access-test-host:28.5.2"
@@ -28,7 +28,11 @@ ENDPOINTS = {"ru": 31, "world": 32, "reality": 33}
 
 def run(*parts, data=None, check=True, timeout=180, quiet=False):
     proc = subprocess.run(
-        [str(x) for x in parts], input=data, capture_output=True, timeout=timeout
+        [str(x) for x in parts],
+        input=data,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
     )
     if check and proc.returncode:
         # Never include stdin, configuration files, client links or Docker secrets in a failure.
@@ -189,7 +193,9 @@ http { access_log off; server {
                 ],
             )
             wait_for(
-                lambda: self.ex(role, "docker", "info", check=False).returncode == 0,
+                lambda role=role: (
+                    self.ex(role, "docker", "info", check=False).returncode == 0
+                ),
                 "test Docker " + role,
                 90,
             )
@@ -225,7 +231,7 @@ http { access_log off; server {
                     check=True,
                 )
             country = {
-                "month": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),
+                "month": datetime.datetime.now(datetime.UTC).strftime("%Y-%m"),
                 "v4": [[V4 + "31", V4 + "31"]],
                 "v6": [[V6 + "31", V6 + "31"]],
             }

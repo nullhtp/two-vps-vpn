@@ -12,7 +12,7 @@ use vpn_domain::{deployment::IMAGE, hosts::hex_id};
 pub const ARCHIVE: &str = "VPN-Node-linux-x64.tar.gz";
 pub struct Image {
     pub path: PathBuf,
-    pub id: String,
+    ids: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -22,6 +22,12 @@ struct Manifest {
 }
 
 impl Image {
+    pub fn matches(&self, reply: &[u8]) -> bool {
+        self.ids
+            .iter()
+            .any(|id| id.as_bytes() == reply.trim_ascii())
+    }
+
     /// The archive and checksum travel with the controller or are explicitly supplied by its owner.
     pub fn open(path: Option<&Path>, expected: Option<&str>) -> Result<Self> {
         let exe = std::env::current_exe()?;
@@ -48,14 +54,34 @@ impl Image {
         );
         let mut tar = tar::Archive::new(GzDecoder::new(File::open(&path)?));
         let mut manifests = None;
+        let mut ids = Vec::new();
         for entry in tar.entries()? {
             let entry = entry?;
-            if entry.path()?.as_ref() == Path::new("manifest.json") {
+            let name = entry.path()?.into_owned();
+            if name == Path::new("index.json") {
+                #[derive(Deserialize)]
+                struct Descriptor {
+                    digest: String,
+                }
+                #[derive(Deserialize)]
+                struct Index {
+                    manifests: Vec<Descriptor>,
+                }
+                ensure!(entry.size() < 1 << 20, "Invalid OCI index");
+                let index: Index = serde_json::from_reader(entry)?;
+                // Containerd identifies an image by its manifest, classic Docker by its configuration.
+                ids.extend(
+                    index
+                        .manifests
+                        .into_iter()
+                        .map(|d| d.digest)
+                        .filter(|d| d.strip_prefix("sha256:").is_some_and(|d| hex_id(d, 64))),
+                );
+            } else if name == Path::new("manifest.json") {
                 ensure!(entry.size() < 1 << 20, "Invalid image manifest");
                 let mut bytes = Vec::new();
                 entry.take(1 << 20).read_to_end(&mut bytes)?;
                 manifests = Some(serde_json::from_slice::<Vec<Manifest>>(&bytes)?);
-                break;
             }
         }
         let records = manifests.context("Missing Docker archive manifest")?;
@@ -77,9 +103,7 @@ impl Image {
             .or_else(|| cfg.strip_suffix(".json"))
             .context("Invalid image ID")?;
         ensure!(hex_id(digest, 64), "Invalid image configuration digest");
-        Ok(Self {
-            path,
-            id: format!("sha256:{digest}"),
-        })
+        ids.push(format!("sha256:{digest}"));
+        Ok(Self { path, ids })
     }
 }
