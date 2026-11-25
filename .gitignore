@@ -18,3 +18,5 @@ hosts.json
 *.pub
 *.zip
 *.tgz
+access/
+*.vpn

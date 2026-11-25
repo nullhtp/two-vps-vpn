@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from assets import ROOT, ensure
+from guests import manage, select_action
 from plan import choose, fresh, legacy, pair_id
 from profiles import active_amnezia, active_mac, amnezia, export, private, xray, mac_uplink
 from transport import Host
@@ -23,7 +24,20 @@ def arguments():
         "command",
         nargs="?",
         default="install",
-        choices=["install", "plan", "status", "check", "rollback"],
+        choices=[
+            "install",
+            "plan",
+            "status",
+            "check",
+            "rollback",
+            "access",
+            "share",
+            "users",
+            "revoke",
+        ],
+    )
+    parser.add_argument(
+        "device", nargs="?", help="имя устройства для выдачи или отзыва гостевого доступа"
     )
     parser.add_argument("--a", help="SSH-псевдоним A либо user@host")
     parser.add_argument("--b", help="SSH-псевдоним B либо user@host")
@@ -152,6 +166,8 @@ def install(hosts, p, deps, artifacts):
 def execute(args, ask, root, last, hosts):
     a, b = hosts
     info_b = b.read("discover.py")
+    if args.command in ("users", "revoke"):
+        return manage(b, info_b, args, root, last, ask)
     b6 = (info_b["owned"] or {}).get("plan", {}).get("b6") or choose(info_b, 6, args.b_v6, "B")[0]
     info_a = a.read("discover.py", b6, via=b)
     pair = pair_id(info_a, info_b)
@@ -181,12 +197,16 @@ def execute(args, ask, root, last, hosts):
     else:
         known = False
         layout = "new"
-        if args.command in ("status", "check", "rollback"):
+        if args.command in ("status", "check", "rollback", "share"):
             print("На этой паре установка не найдена.")
-            if args.command == "check":
+            if args.command in ("check", "share"):
                 raise RuntimeError("Сначала запустите ./vpn")
             return
         p = fresh(info_a, info_b, args, ask)
+    if args.command == "share":
+        if layout == "new" and not (info_a["complete"] and info_b["complete"]):
+            raise ValueError("Сначала завершите установку основной пары с помощью ./vpn")
+        return manage(b, info_b, args, root, last, ask, p)
     describe(p)
     if args.command == "plan":
         print("Найдена существующая установка." if known else "План новой установки готов.")
@@ -327,6 +347,7 @@ def main():
             )
         return input(question + " > ").strip()
 
+    select_action(args, ask)
     names = {
         k: getattr(args, k)
         or last.get(k)

@@ -102,10 +102,10 @@ class Host:
             )
         return result.stdout
 
-    def read(self, script, *args, via=None):
+    def read(self, script, *args, via=None, retry=True):
         cmd = "exec python3 - " + " ".join(shlex.quote(str(x)) for x in args)
         return json.loads(
-            self.execute(cmd, (ROOT / "scripts" / script).read_bytes(), retry_read=True, via=via)
+            self.execute(cmd, (ROOT / "scripts" / script).read_bytes(), retry_read=retry, via=via)
         )
 
     @contextmanager
