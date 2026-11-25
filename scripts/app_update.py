@@ -218,9 +218,15 @@ def launch(entry):
     if argv == ["--app-version"]:
         print(VERSION)
         return
+    options = argv[: argv.index("--")] if "--" in argv else argv
     try:
-        manager = AppUpdates(managed_root(argv), base_version())
-        if argv[:1] == ["--rollback-app"]:
+        try:
+            manager = AppUpdates(managed_root(argv), base_version())
+        except ValueError:
+            if "--rollback-app" in options:
+                raise
+            return entry()
+        if "--rollback-app" in options and "--help" not in options and "-h" not in options:
             prepare_state(manager.root)
             print("Restored VPN Access " + manager.rollback() + ". Reopen your usual launcher.")
             return
@@ -239,7 +245,7 @@ def launch(entry):
                 if selected:
                     env = dict(child_env(), TVPN_MANAGED_CHILD="1", TVPN_LAUNCHER_VERSION=VERSION)
                     sys.exit(subprocess.call([str(program), *(argv or ["install"])], env=env))
-        if argv[:1] == ["--version"]:
+        if "--version" in options:
             print(VERSION)
             return
     except (ValueError, OSError) as exc:

@@ -11,7 +11,7 @@ from guests import (
     names_from_file,
     numbered_names,
 )
-from setup_wizard import setup
+from setup_wizard import STEPS, setup
 from terminal_ui import ListCursor, Screen, read_report, terminal_display
 
 
@@ -313,7 +313,19 @@ def run(perform, saved=None, last_check=None, draft=None):
             primary, title, context = home_view(saved, last_check() if last_check else {})
             pending = draft() if draft else {}
             if pending:
-                context += "\nSetup can continue at the last unfinished step."
+                endpoints = pending["endpoints"]
+                if any(
+                    saved.get(k) != endpoints[k]
+                    or (saved.get(k + "_port") or 22) != endpoints[k + "_port"]
+                    for k in ("a", "b")
+                ):
+                    context = (
+                        "Unfinished setup · A "
+                        + endpoints["a"].rsplit("@", 1)[-1]
+                        + " · B "
+                        + endpoints["b"].rsplit("@", 1)[-1]
+                    )
+                context += "\nContinue setup · " + STEPS[pending["step"] - 1]
                 if pending["step"] < 4 or not saved.get("a"):
                     primary, title = 4, "Set up my VPN"
             if focus is None or primary != previous_primary:

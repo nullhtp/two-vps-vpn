@@ -48,7 +48,7 @@ def main():
 
         def run(flag):
             return subprocess.check_output(
-                [*launcher, flag, "--state-dir", str(root)], text=True, env=env, timeout=60
+                [*launcher, "--state-dir", str(root), flag], text=True, env=env, timeout=60
             ).strip()
 
         assert run("--version") == VERSION
