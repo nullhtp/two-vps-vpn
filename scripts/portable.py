@@ -30,6 +30,14 @@ def allowed(name):
         return False
     if p == ["hosts.json"]:
         return True
+    if len(p) == 2 and p[0] == "direct-entry":
+        return bool(re.fullmatch(r"[0-9a-f]{24}\.json", p[1]))
+    if len(p) == 3 and p[0] == "entry-keys":
+        return bool(
+            re.fullmatch(r"[0-9a-f]{18}", p[1]) and re.fullmatch(r"[0-9a-f]{64}\.json", p[2])
+        )
+    if len(p) == 3 and p[1] == "direct-profiles" and re.fullmatch(r"[0-9a-f]{18}", p[0]):
+        return p[2] in (".vpn-entry-pair","A-Xray.txt","A-AWG31.conf","A-AmneziaVPN.conf")
     if p[0] == "owner-profiles":
         return len(p) == 2 and p[1] in OWNER
     if re.fullmatch(r"[0-9a-f]{18}", p[0]):
@@ -104,6 +112,36 @@ def cipher(root, password, header):
     return aes
 
 
+def backup_data(name, data):
+    if name == "hosts.json":
+        return host_data(data)
+    if name.startswith("direct-entry/"):
+        from ipaddress import ip_address
+
+        record = json.loads(data)
+        if not re.fullmatch(r"[0-9a-f]{18}", record.get("pair", "")):
+            raise ValueError("Invalid direct entry identity.")
+        out = {"pair": record["pair"], "primary": record.get("primary", True)}
+        if type(out["primary"]) is not bool:
+            raise ValueError("Invalid profile selection.")
+        for key in ("a4", "a6", "b4", "b6"):
+            addr = ip_address(record[key])
+            if addr.version != int(key[1]):
+                raise ValueError("Invalid direct entry address.")
+            out[key] = str(addr)
+        for key in ("site", "usertcp", "userudp"):
+            port = record.get(key)
+            if type(port) is not int or not 1 <= port <= 65535:
+                raise ValueError("Invalid direct entry port.")
+            out[key] = port
+        sni = record.get("sni", "")
+        if not isinstance(sni, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", sni):
+            raise ValueError("Invalid direct entry server name.")
+        out["sni"] = sni
+        return json.dumps(out, sort_keys=True).encode()
+    return data
+
+
 def gather(root, extra):
     files = {}
     for pattern in (
@@ -111,6 +149,9 @@ def gather(root, extra):
         "*/device.json",
         "*/profiles/*",
         "owner-profiles/*",
+        "direct-entry/*.json",
+        "entry-keys/*/*.json",
+        "*/direct-profiles/*",
         "access/*/keys/*.json",
         "access/*/profiles/*/VPN.conf",
     ):
@@ -127,6 +168,18 @@ def gather(root, extra):
             path = original / item
             if path.is_file() and not path.is_symlink():
                 files.setdefault(pair + "/profiles/" + item, path)
+    for record_file in (root / "direct-entry").glob("*.json"):
+        if record_file.is_symlink() or not allowed("direct-entry/" + record_file.name):
+            continue
+        raw = record_file.read_bytes()
+        pair = json.loads(backup_data("direct-entry/" + record_file.name, raw))["pair"]
+        folder = Path(json.loads(raw).get("folder") or root / pair / "direct-profiles")
+        marker = folder / ".vpn-entry-pair"
+        if marker.is_file() and not marker.is_symlink() and marker.read_text() == pair:
+            for item in (".vpn-entry-pair", "A-Xray.txt", "A-AWG31.conf", "A-AmneziaVPN.conf"):
+                source = folder / item
+                if source.is_file() and not source.is_symlink():
+                    files[pair+"/direct-profiles/"+item]=source
     if extra:
         extra = Path(extra).expanduser()
         selected = [x for x in sorted(OWNER) if (extra / x).is_file()]
@@ -149,7 +202,7 @@ def gather(root, extra):
     result = {}
     for name, path in files.items():
         data = path.read_bytes()
-        result[name] = base64.b64encode(host_data(data) if name == "hosts.json" else data).decode(
+        result[name] = base64.b64encode(backup_data(name,data)).decode(
             "ascii"
         )
     return result
@@ -210,7 +263,7 @@ def finish_restore(root):
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("Restore staging is damaged.")
         if target.exists() and target.read_bytes() != data:
-            if name != "hosts.json" or host_data(target.read_bytes()) != data:
+            if backup_data(name,target.read_bytes()) != data:
                 raise ValueError(
                     f"Existing file differs: {name}. Restore to an empty state folder."
                 )
@@ -259,11 +312,10 @@ def restore_backup(root, path, password):
                     raw = base64.b64decode(encoded, validate=True)
                 except (ValueError, TypeError, Base64Error):
                     raise ValueError("Invalid backup content.") from None
-                if name == "hosts.json":
-                    raw = host_data(raw)
+                raw = backup_data(name,raw)
                 if target.exists():
                     stored = target.read_bytes()
-                    if (host_data(stored) if name == "hosts.json" else stored) != raw:
+                    if backup_data(name,stored) != raw:
                         raise ValueError(
                             f"Existing file differs: {name}. Restore to an empty state folder."
                         )

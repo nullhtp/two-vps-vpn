@@ -1,0 +1,29 @@
+table inet vpn_entry {
+    counter foreign_egress {}
+    chain input {
+        type filter hook input priority filter - 20; policy accept;
+        udp dport @SITE@ meta nfproto ipv4 drop
+        udp dport @SITE@ ip6 saddr != @A6@ drop
+        udp dport @SITE@ ip6 daddr != @B6@ drop
+        iifname "velink0" drop
+    }
+    chain forward {
+        type filter hook forward priority filter - 20; policy accept;
+        iifname "velink0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } drop
+        iifname "velink0" ip6 daddr != 2000::/3 drop
+        iifname "velink0" oifname "@WAN@" ip saddr 10.203.72.1 counter name foreign_egress accept
+        iifname "velink0" oifname "@WAN@" ip6 saddr fd52:f31b:a42::1 counter name foreign_egress accept
+        iifname "velink0" drop
+        oifname "velink0" ct state established,related accept
+        oifname "velink0" drop
+    }
+    chain transit_mss {
+        type filter hook postrouting priority mangle; policy accept;
+        oifname "velink0" tcp flags & syn == syn tcp option maxseg size > 1200 tcp option maxseg size set 1200
+    }
+    chain nat {
+        type nat hook postrouting priority srcnat - 15; policy accept;
+        iifname "velink0" oifname "@WAN@" ip saddr 10.203.72.1 snat ip to @B4@
+        iifname "velink0" oifname "@WAN@" ip6 saddr fd52:f31b:a42::1 snat ip6 to @B6@
+    }
+}

@@ -834,10 +834,38 @@ def main():
             return selected
 
         saved = selected_hosts()
+        from entry_mode import selected as direct_record
+        from entry_tui import ACTIONS as direct_actions, perform as direct_perform
+
+        def routing_context():
+            record = direct_record(root, saved)
+            saved["_direct_active"] = bool(record and record.get("primary", True))
+            return record
+
+        def home_checks():
+            record = routing_context()
+            if saved["_direct_active"]:
+                return (
+                    {"connection": {"ok": record.get("check_ok", True), "time": record["checked"]}}
+                    if record.get("checked")
+                    else {}
+                )
+            return read_check(root, saved)
+
+        routing_context()
 
         def perform(
             command, device=None, devices=None, progress=None, connection=None, review=None
         ):
+            if command.startswith("entry-") or (
+                saved.get("_direct_active") and command in direct_actions
+            ):
+                try:
+                    return direct_perform(
+                        root, selected_hosts(), command, device, devices, progress
+                    )
+                finally:
+                    routing_context()
             if command == "cached-devices":
                 return cached_devices(root, selected_hosts())
             if command == "this-computer" and not args.profiles_dir:
@@ -874,7 +902,7 @@ def main():
         return run(
             perform,
             saved,
-            last_check=lambda: read_check(root, saved),
+            last_check=home_checks,
             draft=lambda: read_draft(root),
             on_screen=bind_screen,
         )
@@ -1043,6 +1071,10 @@ def run_command(args, root, batch, ask, progress):
 
 def entry():
     try:
+        if sys.argv[1:2] == ["direct"]:
+            from entry_mode import command
+
+            return command(sys.argv[2:])
         main()
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)

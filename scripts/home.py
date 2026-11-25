@@ -65,6 +65,8 @@ def home_view(saved, checks, system=None):
         lines.append(
             "A · " + saved["a"].rsplit("@", 1)[-1] + "     B · " + saved["b"].rsplit("@", 1)[-1]
         )
+        if saved.get("_direct_active"):
+            lines.append("Direct entry · Russian sites leave at A · Other sites leave at B")
         for kind, label in (("connection", "VPN connection"), ("servers", "Servers")):
             if kind in checks:
                 check = checks[kind]

@@ -45,12 +45,13 @@ def connect_computer(screen, perform):
 
 def device_info(row):
     stamp = row.get("seen")
+    server = "A" if row.get("entry") else "B"
     if stamp:
-        status = "Last confirmed by B · " + datetime.fromtimestamp(stamp).astimezone().strftime(
+        status = f"Last confirmed by {server} · " + datetime.fromtimestamp(stamp).astimezone().strftime(
             "%d %b %Y, %H:%M %Z"
         )
     elif stamp == 0:
-        status = "No handshake recorded by B"
+        status = f"No handshake recorded by {server}"
     else:
         status = "Last connection unavailable"
     return status + (
@@ -87,13 +88,13 @@ def device_action(screen, perform, row, action):
         return True
     if action == "Check first connection":
         screen.heading("Waiting for this device")
-        screen.note("Tap Connect in AmneziaVPN. Checking B for up to 90 seconds…")
+        screen.note(f"Tap Connect in AmneziaVPN. Checking {screen.device_server} for up to 90 seconds…")
         stamp = perform("handshake", device=name)
         screen.choose(
             name,
             ["Back"],
             (
-                "First observed by B · " + str(datetime.fromtimestamp(stamp).astimezone())
+                f"Confirmed by {screen.device_server} · " + str(datetime.fromtimestamp(stamp).astimezone())
                 if stamp
                 else "No handshake observed yet. Check the imported profile and try again."
             ),
@@ -155,7 +156,7 @@ def give_access(screen, perform):
 
 def devices(screen, perform, selected=None):
     screen.heading("Devices")
-    screen.note("Reading guest profiles and handshake times from B…")
+    screen.note(f"Reading guest profiles and handshake times from {screen.device_server}…")
     rows = perform("devices")
     if selected and not any(row["name"] == selected for row in rows):
         screen.choose("Device no longer active", ["Back"], selected)

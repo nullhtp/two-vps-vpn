@@ -2,7 +2,6 @@
 """IP geolocation by DB-IP (https://db-ip.com), CC BY 4.0. Uses the RU subset."""
 import csv
 import datetime
-import fcntl
 import gzip
 import ipaddress
 import os
@@ -15,7 +14,8 @@ table = "inet two_vps_vpn"
 os.umask(0o077)
 
 
-def build(archive, output, release):
+def build(archive, output, release, target_table=None):
+    target_table = target_table or table
     groups = {4: [], 6: []}
     with gzip.open(archive, "rt", encoding="utf-8", newline="") as source:
         for first, last, country in csv.reader(source):
@@ -43,12 +43,12 @@ def build(archive, output, release):
         )
         for family, group in groups.items():
             name = f"ru{family}"
-            print(f"flush set {table} {name}", file=result)
+            print(f"flush set {target_table} {name}", file=result)
             for offset in range(0, len(group), 450):
                 intervals = [
                     str(a) if a == b else f"{a}-{b}" for a, b in group[offset : offset + 450]
                 ]
-                print(f"add element {table} {name} {{ " + ", ".join(intervals) + " }", file=result)
+                print(f"add element {target_table} {name} {{ " + ", ".join(intervals) + " }", file=result)
     print(
         f"DB-IP {release}: {len(groups[4])} IPv4 ranges, {len(groups[6])} IPv6 ranges", flush=True
     )
@@ -102,7 +102,7 @@ def update():
         build(archive, candidate, month)
         if (
             subprocess.run(
-                ["nft", "list", "table", "inet", "two_vps_vpn"], capture_output=True
+                ["nft", "list", "table", *table.split()], capture_output=True
             ).returncode
             == 0
         ):
@@ -116,6 +116,7 @@ def update():
 
 
 if __name__ == "__main__":
+    import fcntl
     with (base / "country.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         update()

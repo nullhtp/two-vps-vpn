@@ -154,6 +154,7 @@ class InstallerTest(unittest.TestCase):
         values.update(
             IF4="eth0", IF6="eth0", WANS='"eth0"', CLIENT_EXITS='"eth0", "tvsite0"', LOAD_STREAM=""
         )
+        values.update(WAN="eth0", USERUDP=1235)
         for path in (ROOT / "templates").iterdir():
             self.assertNotRegex(render(path.read_text(), values), r"@[A-Z0-9_]+@")
         self.assertIn("RuntimeDirectory=two-vps-relay", units("A")["two-vps-relay.service"])

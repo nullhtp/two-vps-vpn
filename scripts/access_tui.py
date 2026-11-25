@@ -213,6 +213,7 @@ def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
         )
         while True:
             try:
+                screen.device_server = "A" if saved.get("_direct_active") else "B"
                 if action == "home":
                     primary, title, context = home_view(saved, last_check() if last_check else {})
                     pending = draft() if draft else {}
@@ -281,7 +282,7 @@ def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
                     row, command = value
                     device_action(screen, perform, row, command)
                 elif action == "lookup-devices":
-                    screen.heading("Searching devices on B", "Find")
+                    screen.heading("Searching devices on " + screen.device_server, "Find")
                     rows = perform("devices")
                     find(screen, perform, query=value, rows=rows)
                 elif action == "bulk":
@@ -292,7 +293,16 @@ def run(perform, saved=None, last_check=None, draft=None, on_screen=None):
                     if setup(screen, perform, setup_defaults, draft() if draft else None):
                         focus = 0
                 elif action == "check":
-                    diagnostic_flow(screen, perform)
+                    if saved.get("_direct_active"):
+                        screen.heading("Checking direct Russian exit", "Connection")
+                        perform("entry-check")
+                        screen.choose(
+                            "Both paths passed",
+                            ["Back"],
+                            "Russian sites saw A. Other sites saw B through the encrypted IPv6 link.",
+                        )
+                    else:
+                        diagnostic_flow(screen, perform)
                 elif action == "route":
                     destination = screen.ask(
                         "Which exit does a website use?",

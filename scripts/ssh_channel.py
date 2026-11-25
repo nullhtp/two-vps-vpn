@@ -52,6 +52,9 @@ def serve():
                     command = ["python3", "-", *args] if task == "read" else ["sh", "-c", DEPLOY]
                     run = subprocess.run(command, stdin=payload, stdout=subprocess.PIPE)
                     code, out = run.returncode, run.stdout
+                elif task == "entry":
+                    run = subprocess.run(["python3","/opt/two-vps-entry/entry_node.py"],stdin=payload,stdout=subprocess.PIPE)
+                    code, out = run.returncode, run.stdout
                 elif task == "watch":
                     stop(watcher)
                     watcher = subprocess.Popen(

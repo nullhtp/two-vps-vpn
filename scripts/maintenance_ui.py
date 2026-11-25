@@ -62,15 +62,16 @@ def maintenance(screen, perform):
     while True:
         section = screen.choose(
             "Backup and maintenance",
-            ["Move to another computer", "Server alerts", "Software updates", "Back"],
+            ["Move to another computer", "Server alerts", "Software updates", "Routing profiles", "Back"],
             hints=[
                 "Save or restore your encrypted backup",
                 "Check the IPv6 link and country database",
                 "Review versions and rollback",
+                "Direct Russian exit or original profiles",
                 "Return home",
             ],
         )
-        if section is None or section == 3:
+        if section is None or section == 4:
             return
         if section == 0:
             backup(screen, perform)
@@ -78,6 +79,10 @@ def maintenance(screen, perform):
             server_alerts(screen, perform)
         elif section == 2:
             updates(screen, perform)
+        elif section == 3:
+            from entry_tui import settings
+
+            settings(screen,perform)
 
 
 def server_alerts(screen, perform):

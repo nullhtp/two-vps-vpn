@@ -60,6 +60,10 @@ def countries(archive, addresses):
 def lookup(host, layout, value, root):
     name = hostname(value)
     result = host.read("route_node.py", layout, name)
+    return route_report(name, result, root)
+
+
+def route_report(name,result,root,direct=False):
     month, rows = result["month"], result["addresses"]
     addresses = [r["ip"] for r in rows if r["exit"] != "Special address"]
     cache = root / "cache" / "countries"
@@ -101,16 +105,21 @@ def lookup(host, layout, value, root):
             note = (
                 "The country database could not be read. Exit results below come from the server."
             )
-    lines = [f"{name} · DNS and routes on B · DB-IP {month}"]
+    decision = "A" if direct else "B"
+    lines = [f"{name} · DNS and routes on {decision} · DB-IP {month}"]
     for dest in dict.fromkeys(row["exit"] for row in rows):
         lines.append("")
         if dest in ("A", "B"):
-            route = "Device → A → B → A → Site" if dest == "A" else "Device → A → B → Site"
-            lines.extend([route, f"Main profile · VPN ends at B · Site sees {dest}"])
+            route = (
+                ("Device → A → Site" if direct else "Device → A → B → A → Site")
+                if dest == "A"
+                else "Device → A → B → Site"
+            )
+            lines.extend([route, f"Main profile · VPN ends at {decision} · Site sees {dest}"])
         else:
             lines.append(
                 "Main profile · Route unconfirmed"
-                if dest == "Unknown"
+                if dest in ("Unknown","Unavailable")
                 else "Special address · No public exit"
             )
         for row in (r for r in rows if r["exit"] == dest):

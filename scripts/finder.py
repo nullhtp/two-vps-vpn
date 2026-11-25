@@ -38,8 +38,8 @@ def find(screen, perform, query="", rows=None, configured=True):
         if rows is None and configured:
             entries.append(
                 (
-                    "Search devices on server B",
-                    "refresh search devices on B",
+                    "Search devices on server " + screen.device_server,
+                    "refresh search devices on " + screen.device_server,
                     "lookup-devices",
                     None,
                 )

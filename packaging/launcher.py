@@ -32,7 +32,11 @@ if sys.argv[1:] == ["--self-test"]:
     assert segno.make(chunks(b"sample")[0]).png_data_uri().startswith("data:image/png;")
     assert all(
         (ROOT / path).is_file()
-        for path in ("versions.json", "probe/go.sum", "scripts/node.py", "templates/B.nft")
+        for path in (
+            "versions.json", "probe/go.sum", "scripts/node.py", "templates/B.nft",
+            "scripts/entry_node.py", "scripts/entry_net.py", "scripts/entry_probe.py",
+            "templates/entry-A.nft", "templates/entry-B.nft",
+        )
     )
     print("VPN Access: console, QR, encrypted backups and installer resources ready.")
     sys.exit(0)

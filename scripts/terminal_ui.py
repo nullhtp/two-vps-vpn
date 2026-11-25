@@ -137,6 +137,7 @@ class Screen:
         self.finder = None
         self.finding = False
         self.drafts = {}
+        self.device_server = "B"
         self.hits = {}
         self.find_hit = None
         self.color = ansi and "NO_COLOR" not in os.environ
