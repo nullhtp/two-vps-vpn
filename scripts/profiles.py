@@ -270,19 +270,33 @@ def amnezia(folder, role, bins, targets, dual, uplink=None):
     subprocess.run([str(local_binary(bins, "probe"))], input=json.dumps(job).encode(), check=True)
 
 
+def client_tls_context():
+    context = ssl.create_default_context()
+    if platform.system() == "Darwin" and not any(
+        os.environ.get(k) for k in ("SSL_CERT_FILE", "SSL_CERT_DIR")
+    ):
+        # A frozen interpreter can have OpenSSL defaults pointing at the build runner.
+        # Add the roots maintained by macOS, preserving normal hostname verification.
+        system_roots = Path("/etc/ssl/cert.pem")
+        if system_roots.is_file():
+            context.load_verify_locations(cafile=str(system_roots))
+    return context
+
+
 def active_mac(interface, targets):
     # Darwin IP_BOUND_IF pins even when another VPN also owns a default route.
     index = socket.if_nametoindex(interface)
     result = subprocess.check_output(["/sbin/ifconfig", interface], text=True)
     if not any(row.strip().startswith("inet 10.91.73.2 ") for row in result.splitlines()):
         raise ValueError("This interface does not have the profile's IPv4 address.")
+    context = client_tls_context()
     for target in targets:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.setsockopt(socket.IPPROTO_IP, 25, index)
             s.settimeout(15)
             s.bind(("10.91.73.2", 0))
             s.connect((target["IP"], 443))
-            with ssl.create_default_context().wrap_socket(s, server_hostname=target["Host"]) as tls:
+            with context.wrap_socket(s, server_hostname=target["Host"]) as tls:
                 msg = "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n".format(
                     target["Path"], target["Host"]
                 )

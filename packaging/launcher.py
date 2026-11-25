@@ -17,6 +17,12 @@ if sys.argv[1:] == ["--self-test"]:
     from assets import ROOT
     from guest_qr import chunks
     from portable import MAGIC, cipher
+    from profiles import client_tls_context
+
+    if sys.platform == "darwin":
+        assert client_tls_context().cert_store_stats()["x509_ca"] > 0, (
+            "macOS trust roots unavailable"
+        )
 
     header = MAGIC + bytes(28)
     aes = cipher(ROOT, "build self test", header)

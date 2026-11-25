@@ -56,6 +56,23 @@ def parse_qt(codes):
 
 
 class OperatorFeatures(unittest.TestCase):
+    def test_mac_tls_uses_system_roots_and_respects_custom_trust(self):
+        import ssl
+        from profiles import client_tls_context
+
+        with (
+            patch("profiles.platform.system", return_value="Darwin"),
+            patch("profiles.Path.is_file", return_value=True),
+            patch("profiles.ssl.create_default_context", spec=ssl.create_default_context) as make,
+        ):
+            with patch.dict(os.environ, {}, clear=True):
+                context = client_tls_context()
+                context.load_verify_locations.assert_called_once_with(cafile="/etc/ssl/cert.pem")
+            make.return_value.reset_mock()
+            with patch.dict(os.environ, {"SSL_CERT_FILE": "/custom/trust.pem"}, clear=True):
+                self.assertIs(client_tls_context(), make.return_value)
+                make.return_value.load_verify_locations.assert_not_called()
+
     def test_native_guest_and_chunk_order(self):
         profile = sample()
         data = native_payload("Анна Phone", profile)
