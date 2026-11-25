@@ -12,12 +12,14 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSIONS = json.loads((ROOT / "versions.json").read_text())
-VERSION = "2.0.0"
+VERSIONS = json.loads((ROOT / "containers/versions.json").read_text())
+with (ROOT / "Cargo.toml").open("rb") as manifest:
+    VERSION = tomllib.load(manifest)["workspace"]["package"]["version"]
 
 
 def fetch(folder, url, digest):
@@ -87,8 +89,8 @@ def main():
         name = "Xray-linux-64.zip"
         archive = fetch(
             work,
-            f"https://github.com/XTLS/Xray-core/releases/download/{VERSIONS['xray_version']}/{name}",
-            VERSIONS["xray"][name],
+            f"https://github.com/XTLS/Xray-core/releases/download/{VERSIONS['xray']['version']}/{name}",
+            VERSIONS["xray"]["linux_amd64_sha256"],
         )
         member(archive, "xray", binaries / "xray")
         tools = VERSIONS["awg_tools"]
@@ -97,9 +99,9 @@ def main():
             "ubuntu-22.04-amneziawg-tools/awg",
             binaries / "awg",
         )
-        sdk = VERSIONS["go_version"] + ".linux-amd64.tar.gz"
+        sdk = VERSIONS["go"]["version"] + ".linux-amd64.tar.gz"
         with tarfile.open(
-            fetch(work, "https://go.dev/dl/" + sdk, VERSIONS["go"][sdk])
+            fetch(work, "https://go.dev/dl/" + sdk, VERSIONS["go"]["linux_amd64_sha256"])
         ) as archive:
             archive.extractall(work, filter="data")
         subprocess.run(
@@ -113,7 +115,7 @@ def main():
                 binaries / "amneziawg-go",
                 "github.com/amnezia-vpn/amneziawg-go/v3",
             ],
-            cwd=ROOT / "probe",
+            cwd=ROOT / "containers/amneziawg",
             env={
                 **os.environ,
                 "GOTOOLCHAIN": "local",

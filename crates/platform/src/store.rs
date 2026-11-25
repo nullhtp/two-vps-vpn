@@ -189,9 +189,4 @@ impl Store {
         self.prepare()?;
         write_json(&self.root.join("language.json"), &lang)
     }
-    pub fn pair_file(&self, area: &str, h: &Hosts) -> PathBuf {
-        self.root
-            .join(area)
-            .join(format!("{}.json", h.fingerprint()))
-    }
 }

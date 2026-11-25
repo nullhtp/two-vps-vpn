@@ -20,6 +20,3 @@ pub fn open(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub fn open_parent(path: &Path) -> Result<()> {
-    open(path.parent().unwrap_or(path))
-}

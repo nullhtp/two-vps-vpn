@@ -1,90 +1,75 @@
-"""Build and smoke-test a native console application on the target OS."""
+"""Package one native desktop binary with its verified Linux/amd64 server image."""
 
+import argparse
+import gzip
 import hashlib
-import os
-import platform
-import subprocess
-import sys
+import shutil
+import stat
 import tarfile
-import tempfile
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-from app_version import VERSION
+IMAGE = "VPN-Node-linux-x64.tar.gz"
+PLATFORMS = tuple(
+    f"{system}-{arch}" for system in ("Linux", "macOS", "Windows") for arch in ("x64", "arm64")
+)
 
-if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME") != VERSION:
-    raise ValueError("The embedded application version must match the release tag.")
-system = platform.system()
-arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}[
-    platform.machine().lower()
-]
-label = {"Windows": "Windows", "Darwin": "macOS", "Linux": "Linux"}[system] + "-" + arch
-out = ROOT / "artifacts"
-out.mkdir(exist_ok=True)
-with tempfile.TemporaryDirectory() as tmp:
-    temp = Path(tmp)
-    assets = [
-        ("--add-data", str(ROOT / path) + ":" + target)
-        for path, target in (
-            ("scripts/*.py", "scripts"),
-            ("templates", "templates"),
-            ("probe", "probe"),
-            ("versions.json", "."),
-        )
+
+def archive_name(platform):
+    extension = ".zip" if platform.startswith("Windows-") else ".tar.gz"
+    return f"VPNAccess-{platform}{extension}"
+
+
+def sha256(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def bundle(platform, source, output):
+    binary = "VPNAccess.exe" if platform.startswith("Windows-") else "VPNAccess"
+    sidecar = source / (IMAGE + ".sha256")
+    if sidecar.read_text("ascii").split() != [sha256(source / IMAGE), IMAGE]:
+        raise ValueError("Server image checksum mismatch")
+    files = [
+        (source / binary, binary, 0o755),
+        (source / IMAGE, IMAGE, 0o644),
+        (sidecar, sidecar.name, 0o644),
     ]
-    args = [item for group in assets for item in group]
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "PyInstaller",
-            "--clean",
-            "--noconfirm",
-            "--onefile",
-            "--console",
-            "--name",
-            "VPNAccess",
-            "--paths",
-            str(ROOT / "scripts"),
-            "--collect-all",
-            "segno",
-            "--hidden-import",
-            "Cryptodome.Cipher._mode_gcm",
-            "--distpath",
-            str(temp / "dist"),
-            "--workpath",
-            str(temp / "build"),
-            "--specpath",
-            str(temp),
-            *args,
-            str(ROOT / "packaging/launcher.py"),
-        ],
-        check=True,
-        env={**os.environ, "PYINSTALLER_CONFIG_DIR": str(temp / "cache")},
-    )
-    exe = temp / "dist" / ("VPNAccess.exe" if system == "Windows" else "VPNAccess")
-    subprocess.run([str(exe), "--self-test"], check=True, cwd=temp)
-    subprocess.run([str(exe), "--help"], check=True, cwd=temp, stdout=subprocess.DEVNULL)
-    name = "VPN-Access-" + label
-    if system == "Windows":
-        archive = out / (name + ".zip")
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-            z.write(exe, name + "/" + exe.name)
+    if platform.startswith("macOS-"):
+        files.append((ROOT / "vpn", "Open VPN Access.command", 0o755))
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / archive_name(platform)
+    prefix = f"VPNAccess-{platform}/"
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive, "w") as packed:
+            for path, name, mode in files:
+                info = zipfile.ZipInfo(prefix + name)
+                info.create_system = 3
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                info.compress_type = zipfile.ZIP_STORED if name == IMAGE else zipfile.ZIP_DEFLATED
+                with path.open("rb") as src, packed.open(info, "w") as dest:
+                    shutil.copyfileobj(src, dest)
     else:
-        archive = out / (name + ".tar.gz")
-        with tarfile.open(archive, "w:gz") as t:
-            t.add(exe, name + "/" + exe.name)
-            if system == "Darwin":
-                launcher = temp / "Open VPN Access.command"
-                launcher.write_text(
-                    '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./VPNAccess access\n'
-                )
-                launcher.chmod(0o755)
-                t.add(launcher, name + "/" + launcher.name)
-    subprocess.run(
-        [sys.executable, "-B", str(ROOT / "tests/native_update.py"), str(archive)], check=True
-    )
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (out / (archive.name + ".sha256")).write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+        with (
+            archive.open("wb") as file,
+            gzip.GzipFile(filename="", fileobj=file, mode="wb", mtime=0, compresslevel=1) as compressed,
+            tarfile.open(fileobj=compressed, mode="w|") as packed,
+        ):
+            for path, name, mode in files:
+                info = tarfile.TarInfo(prefix + name)
+                info.mode = mode
+                info.size = path.stat().st_size
+                with path.open("rb") as src:
+                    packed.addfile(info, src)
+    digest = sha256(archive)
+    archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("platform", choices=PLATFORMS)
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    bundle(args.platform, args.input, args.output)

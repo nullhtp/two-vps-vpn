@@ -15,11 +15,14 @@ import re
 import subprocess
 import tempfile
 import time
+import tomllib
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-NODE = "vpn-access-node:2.0.0"
+ROOT = Path(__file__).resolve().parents[2]
+with (ROOT / "Cargo.toml").open("rb") as manifest:
+    NODE = "vpn-access-node:" + tomllib.load(manifest)["workspace"]["package"]["version"]
 HOST = "vpn-access-test-host:28.5.2"
 ROOT = Path(__file__).resolve().parents[2]
 # Xray rejects documentation and private destinations. Model globally reachable

@@ -80,6 +80,8 @@ fn container_boundaries() {
         relay_udp: 1236,
         transit: 51873,
         sni: "example.org".into(),
+        direct_sni: None,
+        dedicated_bridge: false,
     };
     for role in [Role::A, Role::B] {
         let doc = compose::project(&p, role).unwrap();
@@ -101,4 +103,24 @@ fn container_boundaries() {
             p.node(role).v6.to_string()
         );
     }
+    let legacy = serde_json::to_value(&p).unwrap();
+    assert!(legacy.get("direct_sni").is_none());
+    assert!(legacy.get("dedicated_bridge").is_none());
+    let mut adopted: Deployment = serde_json::from_value(legacy).unwrap();
+    adopted.direct_sni = Some("entry.example.org".into());
+    adopted.dedicated_bridge = true;
+    for (role, expected) in [(Role::A, "entry.example.org"), (Role::B, "example.org")] {
+        assert_eq!(adopted.node_config(role).deployment.sni, expected);
+        assert!(compose::relay_config(&adopted, role).contains(&format!("{expected}:443")));
+        let doc = compose::project(&adopted, role).unwrap();
+        assert_eq!(
+            doc["networks"]["uplink"]["driver_opts"]["com.docker.network.bridge.name"],
+            "br-vpnaccess"
+        );
+        let stored = serde_json::to_value(adopted.node_config(role)).unwrap();
+        assert!(stored["deployment"].get("direct_sni").is_none());
+        assert!(stored["deployment"].get("dedicated_bridge").is_none());
+    }
+    adopted.direct_sni = Some("127.0.0.1".into());
+    assert!(adopted.validate().is_err());
 }

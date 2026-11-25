@@ -10,7 +10,7 @@ use std::{
 };
 use vpn_domain::{
     compose,
-    deployment::{Deployment, LinkOffer, NodeConfig, PeerLink, Request},
+    deployment::{Deployment, LinkOffer, PeerLink, Request},
     Group, Hosts, Role,
 };
 use vpn_platform::{
@@ -114,10 +114,7 @@ impl Stack {
                 pair.get(role),
                 "init",
                 &Request::Initialize {
-                    config: NodeConfig {
-                        role,
-                        deployment: p.clone(),
-                    },
+                    config: p.node_config(role),
                 },
             )
         };

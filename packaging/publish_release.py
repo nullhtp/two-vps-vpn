@@ -12,11 +12,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-ARCHIVES = sorted(
-    f"VPN-Access-{system}-{arch}{ext}"
-    for system, ext in (("Linux", ".tar.gz"), ("macOS", ".tar.gz"), ("Windows", ".zip"))
-    for arch in ("arm64", "x64")
-)
+from build import PLATFORMS, archive_name
+
+ARCHIVES = sorted(map(archive_name, PLATFORMS))
 MANIFEST = "SHA256SUMS"
 
 
@@ -135,8 +133,9 @@ def source(api, run_id, ref, default_branch):
         if not ref.startswith("refs/tags/"):
             raise ValueError("Publication needs a release tag.")
         tag, sha = ref.removeprefix("refs/tags/"), os.environ["GITHUB_SHA"]
-    if not re.fullmatch(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", tag or ""):
-        raise ValueError("Expected a release tag such as v1.3.0.")
+    version = re.fullmatch(r"v([1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", tag or "")
+    if not version or int(version[1]) < 2:
+        raise ValueError("Expected a native Rust release tag such as v2.0.0.")
     commit = tag_commit(api, tag)
     if commit != sha:
         raise ValueError("The release tag and the build point to different commits.")
@@ -215,17 +214,7 @@ def publish(api, tag, sha, folder):
             if row["state"] != "uploaded" or not row.get("digest"):
                 raise Pending(f"{name} is still being processed")
             if row["digest"] != digests[name] or row["size"] != (folder / name).stat().st_size:
-                # Older builds combined checksum files with native Windows line endings.
-                if name != MANIFEST or row["size"] > 65536:
-                    raise ValueError(f"Existing {name} differs from the verified build.")
-                raw = api.request(f"releases/assets/{row['id']}", accept="application/octet-stream")
-                if (
-                    "sha256:" + hashlib.sha256(raw).hexdigest() != row["digest"]
-                    or len(raw) != row["size"]
-                    or sorted(line.split() for line in raw.splitlines())
-                    != sorted(line.split() for line in (folder / name).read_bytes().splitlines())
-                ):
-                    raise ValueError("The existing SHA256SUMS describes different builds.")
+                raise ValueError(f"Existing {name} differs from the verified build.")
             found.add(name)
         absent = digests.keys() - found
         if absent and not current["draft"]:

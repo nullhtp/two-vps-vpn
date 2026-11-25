@@ -24,3 +24,7 @@ access/
 Scan.html
 
 /target/
+/bundle/
+/dist/
+/VPN-Node-linux-x64.tar.gz
+/VPN-Node-linux-x64.tar.gz.sha256

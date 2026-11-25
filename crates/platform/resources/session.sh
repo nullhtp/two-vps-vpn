@@ -6,6 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 stack=/opt/vpn-access-containers
 project=vpn-access-v2
+image='@NODE_IMAGE@'
 compose() { docker compose --project-name "$project" -f "$stack/compose.json" "$@"; }
 owned() { test -f "$stack/.vpn-access-v2" && test "$(cat "$stack/.vpn-access-v2")" = "$project"; }
 replace_config() {
@@ -49,7 +50,7 @@ manage() {
       docker info --format '{{.ServerVersion}}' && docker compose version --short ;;
     stored-plan) if owned && test -f "$stack/deployment.json"; then cat "$stack/deployment.json"; else printf 'null'; fi ;;
     image-load) docker image load --input "$work/in" ;;
-    image-present) docker image inspect vpn-access-node:2.0.0 --format '{{.Id}}' ;;
+    image-present) docker image inspect "$image" --format '{{.Id}}' ;;
     stage)
       if test -e "$stack"; then owned || return 3; else test -z "$(docker ps -aq --filter label=com.docker.compose.project=$project)" || return 3; mkdir -m 700 "$stack" && printf '%s' "$project" > "$stack/.vpn-access-v2" || return 1; fi
       if test -e "$stack/deployment.json"; then cmp -s "$work/in" "$stack/deployment.json" || return 4; else install -m 600 "$work/in" "$stack/deployment.new" && mv "$stack/deployment.new" "$stack/deployment.json"; fi ;;
@@ -58,7 +59,7 @@ manage() {
     init) owned && compose run --rm --no-deps -T gateway rpc < "$work/in" ;;
     validate)
       owned && compose run --rm --no-deps -T --entrypoint xray gateway run -test -config /etc/vpn-xray/config.json &&
-      docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --user 65533:65533 -v "$stack/relay.conf:/etc/vpn-relay.conf:ro" --entrypoint nginx vpn-access-node:2.0.0 -t -e stderr -c /etc/vpn-relay.conf ;;
+      docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --user 65533:65533 -v "$stack/relay.conf:/etc/vpn-relay.conf:ro" --entrypoint nginx "$image" -t -e stderr -c /etc/vpn-relay.conf ;;
     rpc) owned && compose exec -T gateway vpn-node rpc < "$work/in" ;;
     up) owned && compose up --detach --wait --wait-timeout 300 ;;
     status) owned && compose ps --format json ;;

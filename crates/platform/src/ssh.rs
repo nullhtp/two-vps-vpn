@@ -61,7 +61,7 @@ fn start(hosts: &Hosts, role: Role, jump: bool, batch: bool) -> Result<Ssh> {
         };
         cmd.arg("-J").arg(target);
     }
-    let script = quote(SESSION);
+    let script = quote(&SESSION.replace("@NODE_IMAGE@", vpn_domain::deployment::IMAGE));
     let shell=format!("if [ \"$(id -u)\" = 0 ]; then exec sh -c {script}; else exec sudo -S -p 'VPN-ACCESS SUDO\n' -- sh -c {script}; fi");
     let mut child = cmd
         .arg("--")

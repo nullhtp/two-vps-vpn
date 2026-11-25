@@ -1,6 +1,5 @@
 *.cmd text eol=crlf
 *.command text eol=lf
+*.sh text eol=lf
 vpn text eol=lf
 *.py text eol=lf
-*.in text eol=lf
-*.nft text eol=lf

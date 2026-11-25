@@ -9,15 +9,12 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 pub const FORMAT: u32 = 2;
 pub const IMAGE: &str = concat!("vpn-access-node:", env!("CARGO_PKG_VERSION"));
 pub const PROJECT: &str = "vpn-access-v2";
-pub const REMOTE_DIR: &str = "/opt/vpn-access-containers";
 pub const REALITY_TARGET_PORT: u16 = 24114;
 pub const XRAY_PORT: u16 = 24443;
 pub const AWG_PORT: u16 = 21234;
 pub const RELAY_TCP: u16 = 25443;
 pub const RELAY_UDP: u16 = 21235;
 pub const LINK_PORT: u16 = 51873;
-pub const MARK: u32 = 0x6d12;
-pub const TABLE: u32 = 19612;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PublicNode {
@@ -36,6 +33,10 @@ pub struct Deployment {
     pub relay_udp: u16,
     pub transit: u16,
     pub sni: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_sni: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dedicated_bridge: bool,
 }
 impl Deployment {
     pub fn validate(&self) -> Result<()> {
@@ -71,13 +72,28 @@ impl Deployment {
                 && self.transit != self.relay_udp,
             "Conflicting entry ports"
         );
-        ensure!(
-            destination(&self.sni)? == self.sni
-                && self.sni.contains('.')
-                && self.sni.parse::<std::net::IpAddr>().is_err(),
-            "Invalid REALITY server name"
-        );
+        for name in [&self.sni, self.server_name(Role::A)] {
+            ensure!(
+                destination(name)? == name
+                    && name.contains('.')
+                    && name.parse::<std::net::IpAddr>().is_err(),
+                "Invalid REALITY server name"
+            );
+        }
         Ok(())
+    }
+    pub fn server_name(&self, role: Role) -> &str {
+        match role {
+            Role::A => self.direct_sni.as_deref().unwrap_or(&self.sni),
+            Role::B => &self.sni,
+        }
+    }
+    pub fn node_config(&self, role: Role) -> NodeConfig {
+        let mut deployment = self.clone();
+        deployment.sni = self.server_name(role).to_owned();
+        deployment.direct_sni = None;
+        deployment.dedicated_bridge = false;
+        NodeConfig { role, deployment }
     }
     pub fn node(&self, r: Role) -> &PublicNode {
         match r {

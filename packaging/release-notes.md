@@ -1,3 +1,3 @@
-**Русский интерфейс.** Нажмите **L** в главном меню, выберите **Русский** или **English**. Выбор сохраняется на этом компьютере. Поиск находит команды на обоих языках, в том числе «выдать доступ» и «резервная копия». [Краткая инструкция со скриншотами и схемой](https://github.com/nullhtp/two-vps-vpn/blob/main/README.md)
+**Русский.** Скачайте архив VPNAccess для своей ОС и процессора и распакуйте его целиком. Приложение, серверный образ и его контрольная сумма должны лежать рядом. [Начало работы](https://github.com/nullhtp/two-vps-vpn/blob/main/README.md)
 
-**Russian and English.** Press **L** on the home screen to change the language. Your choice is saved on this computer. Search accepts action names in both languages. [English quick start with screenshots and a routing diagram](https://github.com/nullhtp/two-vps-vpn/blob/main/README.en.md)
+**English.** Download the VPNAccess archive for your OS and processor and extract it in full. Keep the application, server image and checksum in the same folder. [Getting started](https://github.com/nullhtp/two-vps-vpn/blob/main/README.en.md)

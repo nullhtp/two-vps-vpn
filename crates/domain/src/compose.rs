@@ -51,9 +51,13 @@ pub fn project(p: &Deployment, role: Role) -> Result<Value> {
             "volumes":["./relay.conf:/etc/vpn-relay.conf:ro"],"tmpfs":["/tmp:rw,nosuid,nodev,noexec,mode=1777"]}).as_object().unwrap().clone());
         services["relay"] = relay;
     }
+    let mut network = json!({"driver":"bridge","enable_ipv6":true,"driver_opts":{"com.docker.network.bridge.gateway_mode_ipv4":"nat","com.docker.network.bridge.gateway_mode_ipv6":"nat","com.docker.network.host_ipv4":node.v4,"com.docker.network.host_ipv6":node.v6}});
+    if p.dedicated_bridge {
+        network["driver_opts"]["com.docker.network.bridge.name"] = json!("br-vpnaccess");
+    }
     Ok(
         json!({"name":PROJECT,"services":services,"volumes":{"state":{},"xray-config":{}},
-        "networks":{"uplink":{"driver":"bridge","enable_ipv6":true,"driver_opts":{"com.docker.network.bridge.gateway_mode_ipv4":"nat","com.docker.network.bridge.gateway_mode_ipv6":"nat","com.docker.network.host_ipv4":node.v4,"com.docker.network.host_ipv6":node.v6}}}}),
+        "networks":{"uplink":network}}),
     )
 }
 pub fn relay_config(p: &Deployment, role: Role) -> String {
@@ -72,7 +76,7 @@ stream {{
     proxy_pass $tls_target;
   }}
 "#,
-        p.sni
+        p.server_name(role)
     );
     if role == Role::A {
         config.push_str(&format!(
