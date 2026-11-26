@@ -2,10 +2,7 @@ use crate::{rpc, Stack};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use vpn_domain::{
     deployment::{Access, Deployment, Device, Request},
     keys::KeyPair,
@@ -14,7 +11,7 @@ use vpn_domain::{
 };
 use vpn_platform::{
     sharing,
-    ssh::Ssh,
+    ssh::{Interrupt, Ssh},
     store::{self},
 };
 
@@ -26,6 +23,67 @@ struct LocalKey {
 pub enum ShareEvent<'a> {
     Started(&'a DeviceName),
     Ready(&'a Path),
+}
+pub struct GuestProfile {
+    pub name: DeviceName,
+    intent: GuestIntent,
+}
+pub struct DeviceSession {
+    pair: String,
+    group: Group,
+    ssh: Ssh,
+}
+impl DeviceSession {
+    pub fn devices(&mut self) -> Result<Vec<Device>> {
+        #[derive(Deserialize)]
+        struct List {
+            devices: Vec<Device>,
+        }
+        Ok(rpc::<List>(
+            &mut self.ssh,
+            "rpc",
+            &Request::Devices {
+                pair: self.pair.clone(),
+            },
+        )?
+        .devices)
+    }
+    pub fn interrupt(&self) -> Interrupt {
+        self.ssh.interrupt()
+    }
+}
+enum GuestIntent {
+    Share,
+    Create { attempted_key: Option<String> },
+    Copy(String),
+}
+impl GuestProfile {
+    pub fn share(name: DeviceName) -> Self {
+        Self {
+            name,
+            intent: GuestIntent::Share,
+        }
+    }
+    pub fn new_device(name: DeviceName) -> Self {
+        Self {
+            name,
+            intent: GuestIntent::Create {
+                attempted_key: None,
+            },
+        }
+    }
+    pub fn copy(name: DeviceName, public: String) -> Self {
+        Self {
+            name,
+            intent: GuestIntent::Copy(public),
+        }
+    }
+    pub fn public(&self) -> Option<&str> {
+        match &self.intent {
+            GuestIntent::Copy(key) => Some(key),
+            _ => None,
+        }
+    }
 }
 impl Stack {
     pub fn area(&self, group: Group) -> PathBuf {
@@ -46,11 +104,36 @@ impl Stack {
         g: Group,
         name: &DeviceName,
         s: &mut Ssh,
+        intent: &mut GuestIntent,
     ) -> Result<(LocalKey, Access)> {
         let path = self.keyfile(g, name);
-        let mut local = match store::load::<LocalKey>(&path)? {
+        let stored = store::load::<LocalKey>(&path)?;
+        if let GuestIntent::Copy(expected) = intent {
+            ensure!(
+                stored.as_ref().is_some_and(|k| &k.keys.public == expected),
+                "{}",
+                self.store.language().pick(
+                    "Restore the backup containing this device key.",
+                    "Восстановите копию с ключом этого устройства."
+                )
+            );
+        }
+        let mut local = match stored {
             Some(k) => k,
             None => {
+                ensure!(
+                    !matches!(
+                        intent,
+                        GuestIntent::Create {
+                            attempted_key: Some(_)
+                        }
+                    ),
+                    "{name} · {}",
+                    self.store.language().pick(
+                        "The key changed. Refresh Devices.",
+                        "Ключ изменился. Обновите список устройств."
+                    )
+                );
                 let k = LocalKey {
                     keys: KeyPair::generate()?,
                     confirmed: false,
@@ -59,24 +142,58 @@ impl Stack {
                 k
             }
         };
-        let grant = rpc(
+        let first_attempt = if let GuestIntent::Create { attempted_key } = intent {
+            let first = attempted_key.is_none();
+            ensure!(
+                attempted_key
+                    .as_ref()
+                    .map_or(!local.confirmed, |k| k == &local.keys.public),
+                "{name} · {}", self.store.language().pick(
+                    "This name has a saved key. Choose another name or open the existing profile in Devices.",
+                    "Для этого имени уже есть ключ. Введите другое имя или откройте прежний профиль в «Устройствах»."
+                )
+            );
+            *attempted_key = Some(local.keys.public.clone());
+            first
+        } else {
+            false
+        };
+        let grant: Access = rpc(
             s,
             "rpc",
             &Request::Issue {
                 pair: p.pair.clone(),
                 name: name.to_string(),
                 public: local.keys.public.clone(),
-                existing: local.confirmed,
+                existing: local.confirmed || matches!(intent, GuestIntent::Copy(_)),
             },
         )?;
         if !local.confirmed {
             local.confirmed = true;
             store::write_json(&path, &local)?;
         }
+        if first_attempt && grant.reopened {
+            *intent = GuestIntent::Create {
+                attempted_key: None,
+            };
+            anyhow::bail!(
+                "{name} · {}",
+                self.store.language().pick(
+                    "This device already exists. Refresh Devices.",
+                    "Устройство уже существует. Обновите список устройств."
+                )
+            );
+        }
         Ok((local, grant))
     }
     pub(crate) fn owner(&self, p: &Deployment, g: Group, s: &mut Ssh) -> Result<Vec<PathBuf>> {
-        let (key, grant) = self.issue(p, g, &DeviceName::parse("Owner")?, s)?;
+        let (key, grant) = self.issue(
+            p,
+            g,
+            &DeviceName::parse("Owner")?,
+            s,
+            &mut GuestIntent::Share,
+        )?;
         let reality = serde_json::to_value(
             grant
                 .reality
@@ -129,10 +246,21 @@ impl Stack {
         g: Group,
         names: &[DeviceName],
         output: Option<&Path>,
+        progress: impl FnMut(ShareEvent<'_>),
+    ) -> Result<()> {
+        let mut profiles: Vec<_> = names.iter().cloned().map(GuestProfile::share).collect();
+        self.save_with_session(g, &mut profiles, output, &mut None, progress)
+    }
+    pub fn save_with_session(
+        &self,
+        g: Group,
+        profiles: &mut [GuestProfile],
+        output: Option<&Path>,
+        session: &mut Option<DeviceSession>,
         mut progress: impl FnMut(ShareEvent<'_>),
     ) -> Result<()> {
         ensure!(
-            names.iter().all(|n| n.folded() != "owner"),
+            profiles.iter().all(|p| p.name.folded() != "owner"),
             "Owner is reserved. Enter a device name."
         );
         let _lock = self.store.lock()?;
@@ -140,15 +268,44 @@ impl Stack {
         if let Some(dir) = output {
             sharing::prepare_export_folder(dir)?;
         }
-        let mut s = self.connect(g.gateway())?;
-        for name in names {
+        if let Some(session) = session {
+            ensure!(
+                session.pair == p.pair && session.group == g,
+                "Device session changed"
+            );
+        }
+        for guest in profiles {
+            let name = &guest.name;
             progress(ShareEvent::Started(name));
-            let (key, grant) = self
-                .issue(&p, g, name, &mut s)
-                .with_context(|| format!("Device {name}; repeat the batch to resume"))?;
-            let (ip, _, udp) = p.entry(g, false);
-            let path = self.guest_file(g, name);
-            write_profile(&path, &key, &grant, &grant.address, &format!("{ip}:{udp}"))?;
+            let cached = self.guest_file(g, name);
+            let path = if let Some(public) = guest.public().filter(|_| cached.is_file()) {
+                self.local_profile(g, name, Some(public))?
+            } else {
+                if session.is_none() {
+                    *session = Some(self.device_session(g)?);
+                }
+                let (key, grant) = self
+                    .issue(
+                        &p,
+                        g,
+                        name,
+                        &mut session.as_mut().unwrap().ssh,
+                        &mut guest.intent,
+                    )
+                    .with_context(|| {
+                        format!(
+                            "{} {name}",
+                            self.store.language().pick("Device", "Устройство")
+                        )
+                    })?;
+                let (ip, _, udp) = p.entry(g, false);
+                let path = cached;
+                write_profile(&path, &key, &grant, &grant.address, &format!("{ip}:{udp}"))?;
+                store::write_json(&path.with_file_name("name.json"), &grant.name)?;
+                // A retry of a failed export copies this exact profile, even after changing the folder.
+                guest.intent = GuestIntent::Copy(key.keys.public);
+                path
+            };
             let exported = if let Some(folder) = output {
                 let target = folder.join(format!("{}.conf", name.filename(true)));
                 sharing::copy_profile(&path, &target)
@@ -201,14 +358,15 @@ impl Stack {
             .join(name.key_id())
             .join("VPN.conf")
     }
+    pub fn device_session(&self, g: Group) -> Result<DeviceSession> {
+        Ok(DeviceSession {
+            pair: self.deployment()?.pair,
+            group: g,
+            ssh: self.connect(g.gateway())?,
+        })
+    }
     pub fn devices(&self, g: Group) -> Result<Vec<Device>> {
-        #[derive(Deserialize)]
-        struct List {
-            devices: Vec<Device>,
-        }
-        Ok(self
-            .query::<List>(g, |pair| Request::Devices { pair })?
-            .devices)
+        self.device_session(g)?.devices()
     }
     pub fn revoke(&self, g: Group, name: &DeviceName, public: &str) -> Result<()> {
         ensure!(name.folded() != "owner", "The owner profile must be kept");
@@ -225,6 +383,7 @@ impl Stack {
             let folder = file.parent().context("Missing device folder")?;
             for cached in [
                 file.clone(),
+                folder.join("name.json"),
                 folder.join("Scan.html"),
                 folder.join("Access.vpn"),
                 folder
@@ -245,17 +404,30 @@ impl Stack {
         let source = self.local_profile(g, name, public)?;
         sharing::qr(&source, name, self.store.language())
     }
-    fn local_profile(&self, g: Group, name: &DeviceName, public: Option<&str>) -> Result<PathBuf> {
+    pub(crate) fn local_profile(
+        &self,
+        g: Group,
+        name: &DeviceName,
+        public: Option<&str>,
+    ) -> Result<PathBuf> {
         let source = self.guest_file(g, name);
         ensure!(
-            fs::metadata(&source).is_ok(),
-            "First share this device on this computer"
+            source.is_file(),
+            "{}",
+            self.store.language().pick(
+                "Restore the backup containing this device's profile.",
+                "Восстановите копию с профилем этого устройства."
+            )
         );
         if let Some(public) = public {
             let local: Option<LocalKey> = store::load(&self.keyfile(g, name))?;
             ensure!(
                 local.is_some_and(|key| key.keys.public == public),
-                "Restore the backup containing this device key"
+                "{}",
+                self.store.language().pick(
+                    "Restore the backup containing this device key.",
+                    "Восстановите копию с ключом этого устройства."
+                )
             );
         }
         Ok(source)

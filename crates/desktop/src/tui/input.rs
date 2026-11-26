@@ -43,7 +43,7 @@ pub(super) fn path(text: &str) -> Result<PathBuf> {
         .unwrap_or(text);
     Ok(std::path::absolute(store::expand(Path::new(text)))?)
 }
-fn browse(start: &Path, l: Language) -> Result<PathBuf> {
+pub(super) fn browse(start: &Path, pick_file: bool, l: Language) -> Result<PathBuf> {
     let mut dir = start
         .ancestors()
         .find(|p| p.is_dir())
@@ -51,24 +51,39 @@ fn browse(start: &Path, l: Language) -> Result<PathBuf> {
         .to_owned();
     loop {
         println!("\n{}", dir.display());
-        let mut dirs = Vec::new();
+        let mut entries = Vec::new();
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
-            if entry.file_type()?.is_dir() && !entry.file_name().to_string_lossy().starts_with('.')
+            let kind = entry.file_type()?;
+            if !entry.file_name().to_string_lossy().starts_with('.')
+                && (kind.is_dir() || pick_file && kind.is_file())
             {
-                dirs.push(entry.file_name());
+                entries.push((!kind.is_dir(), entry.file_name()));
             }
         }
-        dirs.sort();
-        for (i, name) in dirs.iter().enumerate() {
-            println!("{}  {}", i + 1, name.to_string_lossy());
+        entries.sort();
+        for (i, (file, name)) in entries.iter().enumerate() {
+            println!(
+                "{}  {}{}",
+                i + 1,
+                name.to_string_lossy(),
+                if *file { "" } else { "/" }
+            );
         }
-        let v = field(l.pick(
-            "Enter · use this folder   number · open   .. · parent   /back · cancel",
-            "Enter · выбрать эту папку   номер · открыть   .. · выше   /назад · отмена",
-        ))?;
+        let label = if pick_file {
+            l.pick(
+                "Number · choose file or open folder   .. · parent   Enter · Back",
+                "Номер · выбрать файл или открыть папку   .. · выше   Enter · Назад",
+            )
+        } else {
+            l.pick(
+                "Enter · use this folder   number · open   .. · parent   /back · cancel",
+                "Enter · выбрать эту папку   номер · открыть   .. · выше   /назад · отмена",
+            )
+        };
+        let v = field(label)?;
         if v.is_empty() {
-            return Ok(dir);
+            return if pick_file { Err(Back.into()) } else { Ok(dir) };
         }
         if v == ".." {
             if let Some(parent) = dir.parent() {
@@ -76,12 +91,15 @@ fn browse(start: &Path, l: Language) -> Result<PathBuf> {
             }
             continue;
         }
-        if let Some(name) = v
+        if let Some((file, name)) = v
             .parse::<usize>()
             .ok()
             .and_then(|n| n.checked_sub(1))
-            .and_then(|n| dirs.get(n))
+            .and_then(|n| entries.get(n))
         {
+            if *file {
+                return Ok(dir.join(name));
+            }
             dir.push(name);
         }
     }
@@ -115,7 +133,7 @@ pub(super) fn export_path(
         };
         let text = with_default(label, &default.to_string_lossy())?;
         if text == "?" {
-            folder = browse(&folder, l)?;
+            folder = browse(&folder, false, l)?;
             if name.is_none() {
                 return Ok(folder);
             }

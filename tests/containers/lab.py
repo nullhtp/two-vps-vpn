@@ -8,12 +8,18 @@ All production services deployed inside them use the generated, unmodified Compo
 import argparse
 import configparser
 import datetime
+import errno
 import hashlib
 import ipaddress
 import json
+import os
+import pty
 import re
+import select
+import signal
 import subprocess
 import tempfile
+import termios
 import time
 import tomllib
 import uuid
@@ -111,8 +117,8 @@ class Lab:
             **kw,
         )
 
-    def cli(self, *args, check=True, data=None):
-        return run(
+    def command(self, *args):
+        return [
             self.desktop,
             *args,
             "--a",
@@ -124,10 +130,88 @@ class Lab:
             "--batch",
             "--state-dir",
             self.state,
-            check=check,
-            data=data,
-            timeout=600,
-        )
+        ]
+
+    def cli(self, *args, check=True, data=None):
+        return run(*self.command(*args), check=check, data=data, timeout=600)
+
+    def menu(self, *answers):
+        return self.cli("access", data=("\n".join(map(str, answers)) + "\n").encode())
+
+    def check_handoff(self):
+        """Drive the real terminal and connect a fresh client while the controller waits."""
+        pid, terminal = pty.fork()
+        if pid == 0:
+            termios.tcsetwinsize(0, (21, 55))
+            os.execv(self.desktop, list(map(str, self.command("access"))))
+        pending = b""
+
+        def expect(label, seconds=25):
+            nonlocal pending
+            until = time.monotonic() + seconds
+            marker = label.encode()
+            while marker not in pending:
+                left = until - time.monotonic()
+                if left <= 0 or not select.select([terminal], [], [], left)[0]:
+                    raise AssertionError("Terminal did not display " + label)
+                chunk = os.read(terminal, 65536)
+                if not chunk:
+                    raise AssertionError("Terminal closed before " + label)
+                pending += chunk
+            pending = pending.split(marker, 1)[1]
+
+        def press(keys):
+            os.write(terminal, keys.encode())
+
+        try:
+            expect("AmneziaVPN")  # The selected action's help fits a 55-column terminal.
+            press("\r")
+            expect("Device name")
+            press("Nearby phone\n")
+            expect("Enter · Back")
+            press("2\n")
+            expect("Save as")
+            profile = self.tmp / "nearby.conf"
+            press(str(profile) + "\n")
+            expect("Open folder")
+            press("\n")
+            expect("Enter or Esc")
+            press("\x1b")
+            expect("Connection not yet confirmed", 5)
+            expect("Enter · Back")
+            press("3\n")
+            expect("Enter or Esc")
+            self.awg(profile)
+            self.https("AmneziaWG", "world")
+            expect("Device handshake recorded", 32)
+            expect("Enter · Back")
+            press("\n")
+            expect("AmneziaVPN")
+            press("q")
+            until = time.monotonic() + 6
+            while time.monotonic() < until:
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    break
+                if select.select([terminal], [], [], 0.1)[0]:
+                    try:
+                        os.read(terminal, 65536)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+            else:
+                raise AssertionError("Terminal did not quit")
+        except BaseException:
+            if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                os.kill(pid, signal.SIGKILL)
+            raise
+        finally:
+            os.close(terminal)
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+        assert os.waitstatus_to_exitcode(status) == 0
 
     def infra(self):
         run(
@@ -533,6 +617,8 @@ http { access_log off; server {
         owner_copies = self.tmp / "owner copies"
         installed = self.cli(*install, "--output-dir", owner_copies)
         assert "100%" in installed.stderr.decode()
+        language = self.state / "language.json"
+        language.write_text(json.dumps("en"))
         deployment = json.loads(
             next(self.state.glob("containers/*/deployment.json")).read_text()
         )
@@ -588,15 +674,25 @@ http { access_log off; server {
         self.cli("qr", "Тест-01")
         self.awg(first)
         self.https("AmneziaWG", "world")
-        listing = self.cli("access", data=b"4\n\nq\n").stdout.decode()
+        listing = self.menu(2, "r", "", "q").stdout.decode()
         assert any("Тест-01" in line and ("Last seen" in line or "Последняя связь" in line)
                    for line in listing.splitlines())
         self.cli("revoke", "Тест-01", "--yes")
         self.https("AmneziaWG", "world", reachable=False)
-        row = self.cli("route", V4 + "31").stdout.decode()
-        assert "Device → A → Site" in row
+        route = self.cli("route", V4 + "31")
+        assert b"Exit via server A in Russia" in route.stderr
+        assert "Device → A → Site" in route.stdout.decode()
+        language.write_text(json.dumps("ru"))
+        route = self.menu(5, V4 + "32", "", "q").stdout.decode()
+        assert "Выход через сервер B за рубежом" in route
+        assert "Устройство → A → B → Сайт" in route
+        language.write_text(json.dumps("en"))
         # Test a fresh authenticated connection to A while B is completely unavailable.
         self.node("b", "stop")
+        diagnosis = self.menu(3, "d", "", "q").stdout.decode()
+        assert "Server A · SSH available" in diagnosis
+        assert "Server B · SSH available · gateway status unknown" in diagnosis
+        assert "Tunnel A ↔ B · IPv6 · unknown" in diagnosis
         self.awg(root / "direct/profiles/A-AWG31.conf")
         self.xray(root / "direct/profiles/A-Xray.txt")
         for proto in ("AmneziaWG", "Xray"):
@@ -624,22 +720,43 @@ http { access_log off; server {
         # profile, display its QR and save a named copy before returning to Home.
         menu_file = self.tmp / "menu export" / "My phone.conf"
         answers = [
-            "1", "", "", "", "", "", "invalid-port", "", "yes",
+            "7", "1", "", "", "", "", "", "invalid-port", "", "yes",
             "1", "TUI Phone", "1", "2", str(menu_file), "", "3", "", "q",
         ]
         menu = self.cli("access", *install[1:], data=("\n".join(answers) + "\n").encode())
         assert b"Scan.html" in menu.stdout and b"65535" in menu.stderr
         assert menu_file.is_file()
+        guide = menu_file.with_suffix(".amnezia-en.txt").read_text()
+        assert "AmneziaVPN" in guide and "Connect" in guide and "PrivateKey" not in guide
         assert json.loads((self.state / "export-folder.json").read_text()) == str(menu_file.parent)
         assert menu_file.read_bytes() == Path(self.cli("share", "TUI Phone").stdout.decode().strip()).read_bytes()
+        guests = root / "direct/guests"
+        phone = next(p.parent for p in guests.glob("*/name.json") if json.loads(p.read_text()) == "TUI Phone")
+        # Simulate interruption after the server registered the key and before VPN.conf was written.
+        (phone / "VPN.conf").unlink()
+        recovered = self.tmp / "recovered phone.conf"
+        reopened = self.menu(1, "TUI PHONE", 1, 2, recovered, "", "", "q")
+        assert b"already has a profile" in reopened.stdout
+        assert recovered.read_bytes() == menu_file.read_bytes()
         collision = out / "Team-02.conf"
         collision.write_text("another profile")
         alternative = self.tmp / "alternative folder"
-        answers = ["3", "Team", "2", str(out), "2", str(alternative), "", "q"]
-        retry = self.cli("access", data=("\n".join(answers) + "\n").encode())
+        retry = self.menu(4, "Team", 2, out, 2, alternative, "", "q")
         assert b"1/2" in retry.stderr and collision.read_text() == "another profile"
         assert (out / "Team-01.conf").read_bytes() == (alternative / "Team-01.conf").read_bytes()
         assert (alternative / "Team-02.conf").is_file()
+        fresh = self.tmp / "second batch"
+        added = self.menu(4, "Team", 2, 1, fresh, "", "q")
+        assert b"Team-03" in added.stdout and b"Team-04" in added.stdout
+        copies = self.tmp / "copies of original batch"
+        self.menu(4, "team", 2, 2, copies, "", "q")
+        for old in alternative.glob("*.conf"):
+            assert (copies / old.name).read_bytes() == old.read_bytes()
+        devices = self.cli("users").stdout.decode()
+        assert len([line for line in devices.splitlines() if line.startswith("Team-")]) == 4
+        batch_files = [*alternative.glob("*.conf"), *fresh.glob("*.conf")]
+        keys = {next(line for line in f.read_text().splitlines() if line.startswith("PrivateKey")) for f in batch_files}
+        assert len(keys) == 4
         assert (root / "direct/profiles/A-AWG31.conf").read_bytes() == keep
         assert "Тест-02" in self.cli("users").stdout.decode()
         wait_for(
@@ -649,8 +766,30 @@ http { access_log off; server {
         )
         self.awg(root / "direct/profiles/A-AWG31.conf")
         self.https("AmneziaWG", "world")
+        self.check_handoff()
+        run("docker", "stop", "--time", "1", self.box("b"))
+        diagnosis = self.menu(3, "", "q").stdout.decode()
+        assert "Server A · SSH available" in diagnosis and "Server B · SSH unavailable" in diagnosis
+        assert "UTC" in diagnosis and "Tunnel A ↔ B · IPv6 · unknown" in diagnosis
+        for command in ("status", "check"):
+            failed = self.cli(command, check=False)
+            assert failed.returncode and b"Server A" in failed.stderr and b"Server B" in failed.stderr
+            assert [r["role"].lower() for r in json.loads(failed.stdout)] == ["a"]
+        run("docker", "stop", "--time", "1", self.box("a"))
+        # Older archives retained the hashed directory and profile, sometimes without the label or sharing copy.
+        internal = next(path.parent for path in guests.glob("*/name.json") if json.loads(path.read_text()) == "Team-03")
+        (internal / "name.json").unlink()
+        (phone / "name.json").unlink()
+        label = "Profile " + internal.name[:12]
+        listing = self.menu(2, "", "q").stdout.decode()
+        slot = re.search(r"(?m)^(\d+)  " + re.escape(label) + r"$", listing)
+        assert slot and "TUI Phone" in listing and "access status unknown" in listing
+        offline = self.tmp / "offline.conf"
+        result = self.menu(2, slot[1], 1, 2, offline, "", "", "", "q")
+        assert b"Scan.html" in result.stdout and "Waiting" not in result.stdout.decode()
+        assert offline.read_bytes() == (fresh / "Team-03.conf").read_bytes()
         print(
-            "Batch issuance, QR, revocation, rollback, reinstallation and key persistence passed",
+            "Passed distinct batches, handoff, revocation, reinstall, partial diagnostics and offline export",
             flush=True,
         )
 

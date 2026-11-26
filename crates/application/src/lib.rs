@@ -1,6 +1,8 @@
 //! The desktop workflows coordinate typed, idempotent operations on the two VPS.
 pub mod access;
+pub mod health;
 pub mod plan;
+pub mod saved;
 use anyhow::{ensure, Context, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -226,13 +228,6 @@ impl Stack {
             .into_iter()
             .map(|r| rpc(pair.get(r), "rpc", &make(p.pair.clone())))
             .collect()
-    }
-    pub fn check(&self) -> Result<Vec<Value>> {
-        let rows = self.both(|pair| Request::Status { pair })?;
-        for row in &rows {
-            check_status(row)?;
-        }
-        Ok(rows)
     }
     pub fn rollback(&self) -> Result<()> {
         let p = self.deployment()?;

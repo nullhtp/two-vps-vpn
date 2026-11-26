@@ -1,20 +1,21 @@
 mod progress;
+mod routes;
 mod tui;
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, ValueEnum};
-use serde_json::Value;
 use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-use vpn_application::{access::ShareEvent, format_json, Stack};
+use vpn_application::{
+    access::{DeviceSession, GuestProfile, ShareEvent},
+    format_json, Stack,
+};
 use vpn_domain::{
     batch_names, compose,
-    deployment::{Deployment, Request, SiteRoute},
-    numbered_names,
-    routing::{destination, route_path},
-    DeviceName, Group, Hosts, Language, Role,
+    deployment::{Deployment, Request},
+    numbered_names, DeviceName, Group, Hosts, Language, Role,
 };
 use vpn_platform::{
     backup,
@@ -169,7 +170,10 @@ fn backup_action(
     l: Language,
     config: Option<&Path>,
 ) -> Result<()> {
-    let path = store::expand(path);
+    let path = std::path::absolute(store::expand(path))?;
+    if !export {
+        backup::check_archive(&path, l)?;
+    }
     let pass = rpassword::prompt_password(l.pick("Backup password: ", "Пароль копии: "))?;
     let n = if export {
         let again = rpassword::prompt_password(l.pick("Repeat password: ", "Повторите пароль: "))?;
@@ -209,43 +213,51 @@ fn backup_action(
         })?
     };
     println!("{} {n}", l.pick("Files processed", "Обработано файлов"));
+    if let Some(dir) = path.parent() {
+        if let Err(err) = store.remember_backup_folder(dir) {
+            eprintln!(
+                "{} · {err}",
+                l.pick(
+                    "Could not remember the backup folder",
+                    "Не удалось запомнить папку копии"
+                )
+            );
+        }
+    }
     Ok(())
 }
 fn issue_profiles(
     stack: &Stack,
     group: Group,
-    names: &[DeviceName],
+    profiles: &mut [GuestProfile],
     dir: Option<&Path>,
     completed: &mut usize,
+    session: &mut Option<DeviceSession>,
     l: Language,
 ) -> Result<()> {
-    let total = names.len();
+    let total = profiles.len();
     stack
-        .share_to(group, &names[*completed..], dir, |event| match event {
-            ShareEvent::Started(name) => eprintln!(
-                "{} {}/{} · {name}",
-                l.pick("Preparing", "Готовим"),
-                *completed + 1,
-                total
-            ),
-            ShareEvent::Ready(path) => {
-                *completed += 1;
-                println!("{}", path.display());
-                eprintln!("{} {}/{total}", l.pick("Ready", "Готово"), *completed);
-            }
-        })
+        .save_with_session(
+            group,
+            &mut profiles[*completed..],
+            dir,
+            session,
+            |event| match event {
+                ShareEvent::Started(name) => eprintln!(
+                    "{} {}/{} · {name}",
+                    l.pick("Preparing", "Готовим"),
+                    *completed + 1,
+                    total
+                ),
+                ShareEvent::Ready(path) => {
+                    *completed += 1;
+                    println!("{}", path.display());
+                    eprintln!("{} {}/{total}", l.pick("Ready", "Готово"), *completed);
+                }
+            },
+        )
         .map_err(|e| profile_error(e, l))
-        .with_context(|| {
-            format!(
-                "{} {}/{total}. {}",
-                l.pick("Saved", "Сохранено"),
-                *completed,
-                l.pick(
-                    "Retry with the same device names to resume.",
-                    "Для продолжения повторите выдачу с теми же именами."
-                )
-            )
-        })
+        .with_context(|| format!("{} {}/{total}", l.pick("Saved", "Сохранено"), *completed))
 }
 fn profile_error(error: anyhow::Error, l: Language) -> anyhow::Error {
     if error
@@ -290,22 +302,6 @@ fn required(args: &Args) -> Result<&str> {
         .as_deref()
         .context("Enter a device name, destination or filename")
 }
-fn route(stack: &Stack, g: Group, name: &str) -> Result<()> {
-    let target = destination(name)?;
-    let rows: Value = stack.query(g, |pair| Request::Route {
-        pair,
-        destination: target,
-    })?;
-    let entries: Vec<SiteRoute> = serde_json::from_value(rows["addresses"].clone())?;
-    for entry in entries {
-        println!(
-            "{}  {}",
-            entry.ip,
-            entry.exit.map(|exit| route_path(g, exit)).unwrap_or("—")
-        );
-    }
-    Ok(())
-}
 fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
     let g = match args.group {
         Some(s) => s.into(),
@@ -347,11 +343,33 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
                 }
             }
         }
-        Action::Status | Action::Versions => println!(
-            "{}",
-            format_json(&stack.both(|pair| Request::Status { pair })?)?
-        ),
-        Action::Check | Action::Diagnose => println!("{}", format_json(&stack.check()?)?),
+        Action::Status | Action::Versions | Action::Check | Action::Diagnose => {
+            let checks = stack.inspect_servers(|_| Ok(()))?;
+            let rows: Vec<_> = checks
+                .iter()
+                .filter_map(|check| match &check.gateway {
+                    vpn_application::health::Gateway::Report(row) => Some(row),
+                    _ => None,
+                })
+                .collect();
+            println!("{}", format_json(&rows)?);
+            let verify_tunnel = matches!(args.action, Action::Check | Action::Diagnose);
+            if rows.len() < checks.len()
+                || verify_tunnel
+                    && !checks
+                        .iter()
+                        .all(vpn_application::health::ServerCheck::verified)
+            {
+                tui::health::display(&checks, l, io::stderr())?;
+                bail!(
+                    "{}",
+                    l.pick(
+                        "Connection check incomplete",
+                        "Связь между серверами не подтверждена"
+                    )
+                );
+            }
+        }
         Action::AlertsStatus | Action::AlertsOn | Action::AlertsOff => {
             let enabled = match args.action {
                 Action::AlertsOn => Some(true),
@@ -371,9 +389,10 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
             issue_profiles(
                 stack,
                 g,
-                &[DeviceName::parse(required(args)?)?],
+                &mut [GuestProfile::share(DeviceName::parse(required(args)?)?)],
                 args.output_dir.as_deref(),
                 &mut 0,
+                &mut None,
                 l,
             )?;
         }
@@ -391,7 +410,16 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
                 };
                 batch_names(&text)?
             };
-            issue_profiles(stack, g, &names, args.output_dir.as_deref(), &mut 0, l)?;
+            let mut profiles: Vec<_> = names.into_iter().map(GuestProfile::share).collect();
+            issue_profiles(
+                stack,
+                g,
+                &mut profiles,
+                args.output_dir.as_deref(),
+                &mut 0,
+                &mut None,
+                l,
+            )?;
         }
         Action::Users => {
             for d in stack.devices(g)? {
@@ -421,7 +449,7 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
             "{}",
             stack.qr(g, &DeviceName::parse(required(args)?)?)?.display()
         ),
-        Action::Route => route(stack, g, required(args)?)?,
+        Action::Route => routes::show(stack, g, required(args)?, l, io::stderr())?,
         Action::Rollback => {
             confirm(
                 args.yes,

@@ -164,6 +164,21 @@ impl Store {
             &std::path::absolute(path)?,
         )
     }
+    pub fn backup_folder(&self) -> Result<PathBuf> {
+        if let Some(path) = load(&self.root.join("backup-folder.json"))? {
+            return Ok(path);
+        }
+        dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .context("Could not locate the backup folder")
+    }
+    pub fn remember_backup_folder(&self, path: &Path) -> Result<()> {
+        let _lock = self.lock()?;
+        write_json(
+            &self.root.join("backup-folder.json"),
+            &std::path::absolute(path)?,
+        )
+    }
     pub fn language(&self) -> Language {
         if let Ok(Some(saved)) = load(&self.root.join("language.json")) {
             return saved;

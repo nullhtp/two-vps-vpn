@@ -1,4 +1,4 @@
-use crate::{Group, Role};
+use crate::{Group, Language, Role};
 use anyhow::{bail, ensure, Context, Result};
 use std::net::IpAddr;
 use url::Url;
@@ -49,9 +49,14 @@ pub fn destination(input: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 pub fn route_path(group: Group, exit: Role) -> &'static str {
+    route_path_in(group, exit, Language::En)
+}
+pub fn route_path_in(group: Group, exit: Role, l: Language) -> &'static str {
     match (group, exit) {
-        (Group::Direct, Role::A) => "Device → A → Site",
-        (Group::Original, Role::A) => "Device → A → B → A → Site",
-        (_, Role::B) => "Device → A → B → Site",
+        (Group::Direct, Role::A) => l.pick("Device → A → Site", "Устройство → A → Сайт"),
+        (Group::Original, Role::A) => {
+            l.pick("Device → A → B → A → Site", "Устройство → A → B → A → Сайт")
+        }
+        (_, Role::B) => l.pick("Device → A → B → Site", "Устройство → A → B → Сайт"),
     }
 }

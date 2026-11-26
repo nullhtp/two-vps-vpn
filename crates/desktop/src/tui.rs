@@ -1,7 +1,11 @@
+mod batch;
+mod devices;
+mod handshake;
+pub(crate) mod health;
 mod input;
 mod profiles;
 mod setup;
-use super::{ask, backup_action, route, Args};
+use super::{ask, backup_action, routes, Args};
 use anyhow::Result;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind},
@@ -22,7 +26,7 @@ use std::{
     path::Path,
 };
 use vpn_application::Stack;
-use vpn_domain::{Group, Language};
+use vpn_domain::{Group, Language, Role};
 
 const ITEMS: &[(&str, &str, &str, &str)] = &[
     (
@@ -50,8 +54,8 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
         "Посмотрите подключения, получите QR-код или отзовите доступ.",
     ),
     (
-        "Check connection",
-        "Проверить соединение",
+        "Check VPN",
+        "Проверить VPN",
         "Check both gateway containers and the IPv6 handshake between them.",
         "Проверьте контейнеры и время последнего соединения A и B по IPv6.",
     ),
@@ -62,10 +66,10 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
         "Узнайте, через какой сервер пойдёт трафик к каждому IP сайта.",
     ),
     (
-        "Profile group",
-        "Группа профилей",
-        "Choose where new profiles connect and decrypt their traffic.",
-        "Выберите, на каком сервере завершается VPN для новых устройств.",
+        "Servers",
+        "Серверы",
+        "View SSH addresses, change the profile group or run setup again.",
+        "Посмотрите адреса SSH, смените группу или повторите установку.",
     ),
     (
         "Encrypted backup",
@@ -94,7 +98,7 @@ enum Choice {
 }
 fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Choice> {
     let visible: &[usize] = if known {
-        &[0, 1, 2, 3, 4, 5, 6, 7]
+        &[1, 3, 4, 2, 5, 7, 6]
     } else {
         &[0, 8]
     };
@@ -143,16 +147,18 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
     let grey = Color::Rgb(150, 166, 185);
     loop {
         terminal.draw(|f| {
+            let wide = f.area().width.saturating_sub(2) >= 72;
             let rows = Layout::vertical([
                 Constraint::Length(3),
                 Constraint::Min(4),
+                Constraint::Length(if wide { 0 } else { 2 }),
                 Constraint::Length(2),
             ])
             .margin(1)
             .split(f.area());
             let group = match group {
-                Group::Direct => l.pick("Direct entry", "Прямой вход"),
-                Group::Original => l.pick("Original entry", "Исходный вход"),
+                Group::Direct => l.pick("VPN on A (Russia)", "VPN на A (Россия)"),
+                Group::Original => l.pick("VPN on B via A", "VPN на B через A"),
             };
             f.render_widget(
                 Paragraph::new(vec![
@@ -169,7 +175,6 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                 .wrap(Wrap { trim: true }),
                 rows[0],
             );
-            let wide = rows[1].width >= 72;
             let panes = Layout::horizontal([
                 Constraint::Percentage(if wide { 49 } else { 100 }),
                 Constraint::Min(0),
@@ -204,8 +209,8 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                 panes[0],
                 &mut state,
             );
+            let descr = ITEMS[visible[*index]];
             if wide {
-                let descr = ITEMS[visible[*index]];
                 let panel = block(l.pick(" Details ", " Подробности "));
                 let inner = panel.inner(panes[1]);
                 f.render_widget(panel, panes[1]);
@@ -227,6 +232,11 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                     .wrap(Wrap { trim: false }),
                     area,
                 );
+            } else {
+                f.render_widget(
+                    Paragraph::new(l.pick(descr.2, descr.3)).wrap(Wrap { trim: true }),
+                    rows[2],
+                );
             }
             f.render_widget(
                 Paragraph::new(l.pick(
@@ -235,7 +245,7 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                 ))
                 .style(Style::default().fg(grey))
                 .wrap(Wrap { trim: true }),
-                rows[2],
+                rows[3],
             );
         })?;
         if let Event::Key(k) = event::read()? {
@@ -261,14 +271,40 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
         }
     }
 }
+fn backup_scope(l: Language) {
+    println!("{}", l.pick(
+        "This archive restores the profiles, keys and settings on this computer. Restoring a VPS also requires a backup of its server volumes and configuration.",
+        "Этот архив восстанавливает профили, ключи и настройки компьютера. Для восстановления VPS нужны отдельные копии серверных томов и конфигурации."
+    ));
+}
 fn restore(stack: &mut Stack, args: &Args, l: Language) -> Result<()> {
-    let archive = field(l.pick(
-        "Backup file (/back to cancel)",
-        "Файл копии (/назад для отмены)",
-    ))?;
-    if archive.is_empty() {
-        return Ok(());
-    }
+    backup_scope(l);
+    let mut folder = stack.store.backup_folder()?;
+    let archive = loop {
+        let raw = field(l.pick(
+            "Backup file · ? choose a file · Enter back",
+            "Файл копии · ? выбрать файл · Enter назад",
+        ))?;
+        let path = match raw.as_str() {
+            "" => return Ok(()),
+            "?" => match input::browse(&folder, true, l) {
+                Ok(path) => path,
+                Err(e) if e.is::<Back>() => continue,
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    continue;
+                }
+            },
+            _ => input::path(&raw)?,
+        };
+        if let Some(parent) = path.parent() {
+            folder = parent.to_owned();
+        }
+        match vpn_platform::backup::check_archive(&path, l) {
+            Ok(()) => break path,
+            Err(e) => eprintln!("{} · {e:#}", path.display()),
+        }
+    };
     let mut config = args.ssh_config.clone();
     if config.is_none() {
         loop {
@@ -293,13 +329,7 @@ fn restore(stack: &mut Stack, args: &Args, l: Language) -> Result<()> {
             );
         }
     }
-    backup_action(
-        &stack.store,
-        Path::new(&archive),
-        false,
-        l,
-        config.as_deref(),
-    )?;
+    backup_action(&stack.store, &archive, false, l, config.as_deref())?;
     stack.hosts = super::hosts(args, &stack.store)?;
     println!(
         "{}",
@@ -314,28 +344,54 @@ fn item(i: usize, stack: &mut Stack, args: &Args, l: Language, g: Group) -> Resu
     match i {
         0 => setup::run(stack, args, l)?,
         1 => profiles::add(stack, g, args, l)?,
-        2 => profiles::batch(stack, g, args, l)?,
-        3 => profiles::devices(stack, g, args, l)?,
-        4 => {
-            for row in stack.check()? {
-                let last = profiles::seen(
-                    row["last_handshake"].as_u64().unwrap_or(0),
-                    row["time"].as_u64().unwrap_or(0),
-                    l,
-                );
-                println!("{} · IPv6 ✓ · {last}", row["role"].as_str().unwrap_or("?"));
-            }
-        }
-        5 => route(stack, g, &field(l.pick("Website or IP", "Сайт или IP"))?)?,
+        2 => batch::run(stack, g, args, l)?,
+        3 => devices::run(stack, g, args, l)?,
+        4 => health::run(stack, l)?,
+        5 => routes::show(
+            stack,
+            g,
+            &field(l.pick("Website or IP", "Сайт или IP"))?,
+            l,
+            io::stdout(),
+        )?,
         6 => {
+            for role in [Role::A, Role::B] {
+                let (host, port) = stack.hosts.endpoint(role);
+                println!(
+                    "{role} · {host}{}",
+                    port.map(|p| format!(" · SSH {p}")).unwrap_or_default()
+                );
+            }
+            println!(
+                "{}",
+                match g {
+                    Group::Direct => l.pick(
+                        "New profiles use VPN on A",
+                        "Новые профили используют VPN на A"
+                    ),
+                    Group::Original => l.pick(
+                        "New profiles use VPN on B via A",
+                        "Новые профили используют VPN на B через A"
+                    ),
+                }
+            );
             match field(l.pick(
-                "1 · VPN ends on A (Russia)   2 · VPN ends on B via A   Enter · Back",
-                "1 · VPN завершается на A (Россия)   2 · VPN на B через A   Enter · Назад",
+                "1 · Run setup again   2 · Profile group   Enter · Back",
+                "1 · Повторить установку   2 · Группа профилей   Enter · Назад",
             ))?
             .as_str()
             {
-                "1" => stack.select(Group::Direct)?,
-                "2" => stack.select(Group::Original)?,
+                "1" => setup::run(stack, args, l)?,
+                "2" => match field(l.pick(
+                    "1 · VPN ends on A (Russia)   2 · VPN ends on B via A   Enter · Back",
+                    "1 · VPN завершается на A (Россия)   2 · VPN на B через A   Enter · Назад",
+                ))?
+                .as_str()
+                {
+                    "1" => stack.select(Group::Direct)?,
+                    "2" => stack.select(Group::Original)?,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -346,6 +402,7 @@ fn item(i: usize, stack: &mut Stack, args: &Args, l: Language, g: Group) -> Resu
         .as_str()
         {
             "1" => {
+                backup_scope(l);
                 let path = field(l.pick("Archive path", "Путь к архиву"))?;
                 if !path.is_empty() {
                     backup_action(&stack.store, Path::new(&path), true, l, None)?;
@@ -389,8 +446,11 @@ pub fn run(original: &Stack, args: &Args, mut l: Language) -> Result<()> {
                         false
                     }
                 };
+                if !known && completed {
+                    index = 0;
+                }
                 l = stack.store.language();
-                if !completed || i > 3 {
+                if !completed || matches!(i, 5 | 7 | 8) {
                     ask(l.pick("Press Enter to continue.", "Нажмите Enter для возврата."))?;
                 }
             }

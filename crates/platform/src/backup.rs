@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 use vpn_domain::{deployment::Deployment, digest, hosts::hex_id, DeviceName, Hosts, Language};
@@ -66,7 +66,7 @@ fn allowed(s: &str) -> bool {
         ["containers", pair, "direct" | "original", "profiles", file] => {
             hex_id(pair, 24) && owner(file)
         }
-        ["containers", pair, "direct" | "original", "guests", id, "VPN.conf"] => {
+        ["containers", pair, "direct" | "original", "guests", id, "VPN.conf" | "name.json"] => {
             hex_id(pair, 24) && hex_id(id, 64)
         }
         _ => false,
@@ -95,6 +95,15 @@ fn safe(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(p)
 }
 fn sanitized(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if name.ends_with("/name.json") {
+        let label: String = serde_json::from_slice(&bytes)?;
+        let device = DeviceName::parse(&label)?;
+        ensure!(
+            name.rsplit('/').nth(1) == Some(device.key_id().as_str()),
+            "Invalid saved device name"
+        );
+        return Ok(serde_json::to_vec(device.as_str())?);
+    }
     if name == "language.json" {
         return Ok(serde_json::to_vec(&serde_json::from_slice::<Language>(
             &bytes,
@@ -446,6 +455,58 @@ fn bind_profiles(
     Ok(())
 }
 
+fn valid_header(prefix: &[u8], length: u64) -> bool {
+    length >= (MAGIC.len() + 1 + 28 + 16) as u64
+        && prefix.starts_with(MAGIC)
+        && matches!(prefix.get(MAGIC.len()), Some(1 | 2))
+}
+pub fn check_archive(path: &Path, l: Language) -> Result<()> {
+    let metadata = fs::metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => anyhow::anyhow!(
+            "{}",
+            l.pick(
+                "File not found. Choose another file.",
+                "Файл не найден. Выберите другой файл."
+            )
+        ),
+        _ => anyhow::Error::new(e)
+            .context(l.pick("Cannot read this path", "Не удалось прочитать этот путь")),
+    })?;
+    ensure!(
+        metadata.is_file(),
+        "{}",
+        l.pick("Choose a file, not a folder.", "Выберите файл архива.")
+    );
+    ensure!(
+        metadata.len() <= LIMIT,
+        "{}",
+        l.pick(
+            "Backup exceeds the size limit.",
+            "Файл превышает допустимый размер резервной копии."
+        )
+    );
+    let mut header = [0; MAGIC.len() + 1];
+    let mut file = fs::File::open(path)
+        .context(l.pick("Cannot open the backup", "Не удалось открыть архив"))?;
+    ensure!(
+        metadata.len() >= header.len() as u64,
+        "{}",
+        l.pick(
+            "Choose an encrypted VPN Access backup.",
+            "Выберите зашифрованную копию VPN Access."
+        )
+    );
+    file.read_exact(&mut header)?;
+    ensure!(
+        valid_header(&header, metadata.len()),
+        "{}",
+        l.pick(
+            "Choose an encrypted VPN Access backup.",
+            "Выберите зашифрованную копию VPN Access."
+        )
+    );
+    Ok(())
+}
 pub fn restore_with(
     store: &Store,
     path: &Path,
@@ -464,11 +525,15 @@ pub fn restore_with(
         fs::metadata(path)?.len() <= LIMIT,
         "Backup exceeds size limit"
     );
-    let data = fs::read(path)?;
+    let mut data = Vec::new();
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= LIMIT, "Backup exceeds size limit");
     let start = MAGIC.len() + 1;
     let size = start + 28;
     ensure!(
-        data.len() >= size + 16 && data.starts_with(MAGIC) && matches!(data[start - 1], 1 | 2),
+        valid_header(&data, data.len() as u64),
         "Choose a VPN Access encrypted backup."
     );
     let plain = cipher(pass, &data[start..start + 16])?

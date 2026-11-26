@@ -98,8 +98,8 @@ fn message(event: &InstallEvent, l: Language, columns: usize) -> String {
         LinkPending(reason) => format!(
             "{} · {reason}",
             l.pick(
-                "Services installed. Use Check connection to verify the tunnel",
-                "Сервисы установлены. Проверьте туннель через «Проверить соединение»"
+                "Services installed. Use Check VPN to verify the tunnel",
+                "Сервисы установлены. Проверьте туннель через «Проверить VPN»"
             )
         ),
     }

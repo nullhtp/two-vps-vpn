@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::fs;
-use vpn_domain::{Group, Hosts, Language};
+use vpn_domain::{DeviceName, Group, Hosts, Language};
 use vpn_platform::{
     backup, sharing,
     store::{self, Store},
@@ -46,9 +46,15 @@ fn portable_profiles_follow_the_pair_when_the_ssh_file_moves() {
     });
     store::write_json(&root.join("deployment.json"), &plan).unwrap();
     store::write_json(&root.join("group.json"), &Group::Original).unwrap();
+    let phone = DeviceName::parse("Семья-01").unwrap();
+    let profile = root.join("original/guests").join(phone.key_id());
+    store::write_json(&profile.join("name.json"), &phone.as_str()).unwrap();
+    store::atomic(&profile.join("VPN.conf"), b"test profile").unwrap();
     source.remember_export_folder(tmp.path()).unwrap();
+    source.remember_backup_folder(tmp.path()).unwrap();
     let archive = tmp.path().join("move.tvpn");
     backup::export(&source, &archive, "test-password", None).unwrap();
+    backup::check_archive(&archive, Language::Ru).unwrap();
     let dest = Store::new(tmp.path().join("restored"));
     backup::restore(&dest, &archive, "test-password").unwrap();
     let restored = dest.hosts().unwrap().unwrap();
@@ -56,6 +62,20 @@ fn portable_profiles_follow_the_pair_when_the_ssh_file_moves() {
     assert_eq!(restored.storage_id(), id);
     assert!(restored.ssh_config.is_none());
     assert!(!dest.root().join("export-folder.json").exists());
+    assert!(!dest.root().join("backup-folder.json").exists());
+    let saved = dest
+        .root()
+        .join("containers")
+        .join(&id)
+        .join("original/guests")
+        .join(phone.key_id());
+    assert_eq!(
+        store::load::<String>(&saved.join("name.json"))
+            .unwrap()
+            .as_deref(),
+        Some(phone.as_str())
+    );
+    assert_eq!(fs::read(saved.join("VPN.conf")).unwrap(), b"test profile");
     let replacement = tmp.path().join("new-ssh.conf");
     fs::write(&replacement, b"").unwrap();
     // Simulate the hosts.json an older controller left after importing this archive.

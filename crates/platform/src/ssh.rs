@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::mpsc,
+    sync::{mpsc, Arc, Mutex, Weak},
     thread,
     time::Duration,
 };
@@ -14,14 +14,24 @@ use vpn_domain::{Hosts, Role};
 const SESSION: &str = include_str!("../resources/session.sh");
 pub struct Ssh {
     role: Role,
-    child: Child,
+    child: Arc<Mutex<Child>>,
     input: ChildStdin,
     out: BufReader<ChildStdout>,
 }
 impl Drop for Ssh {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+/// Interrupts a pending response on this session only.
+pub struct Interrupt(Weak<Mutex<Child>>);
+impl Interrupt {
+    pub fn stop(&self) {
+        if let Some(child) = self.0.upgrade() {
+            let _ = child.lock().unwrap().kill();
+        }
     }
 }
 fn quote(s: &str) -> String {
@@ -129,7 +139,7 @@ fn start(hosts: &Hosts, role: Role, jump: bool, batch: bool) -> Result<Ssh> {
     match ready {
         Ok(out) => Ok(Ssh {
             role,
-            child,
+            child: Arc::new(Mutex::new(child)),
             input,
             out,
         }),
@@ -141,6 +151,9 @@ fn start(hosts: &Hosts, role: Role, jump: bool, batch: bool) -> Result<Ssh> {
     }
 }
 impl Ssh {
+    pub fn interrupt(&self) -> Interrupt {
+        Interrupt(Arc::downgrade(&self.child))
+    }
     pub fn connect(hosts: &Hosts, role: Role, batch: bool) -> Result<Self> {
         hosts.validate()?;
         match start(hosts, role, false, batch) {
