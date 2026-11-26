@@ -33,12 +33,16 @@ flowchart LR
     B --> W["Site sees B's IP"]
 ```
 
-This is the **Direct entry** route. **Look up a website** shows the exit for each destination IP. **Original entry** terminates the VPN on B and also supplies a backup profile that connects directly to B.
+This is the **Direct entry** route. Enter a domain in **Look up a website** to see whether the site will see the IP of A in Russia or B abroad. When the domain's addresses use different exits, the app shows the route for each. **Original entry** terminates the VPN on B and also supplies a backup profile that connects directly to B.
 
 ## Share access
 
-Choose **Add a device**, then **Show QR** or **Save .conf…**. Enter a path or press **?** to browse folders. In AmneziaVPN, tap **+** and import the profile. Open **Devices** to save another copy or see the last handshake.
+After setup, press **Enter** on the home screen to **Add a device**. Give it a name and choose how to share access.
 
-Choose **Add a batch** to save several profiles in one folder. Each device gets a separate key. If issuance stops, the app shows which files were saved and lets you retry the remaining devices.
+- **Phone nearby**. Open the QR, scan it in AmneziaVPN and tap **Connect**. The app waits up to 30 seconds for a handshake. Press **Enter** or **Esc** to return to the profile. [Scan a QR code in AmneziaVPN](https://docs.amnezia.org/documentation/instructions/connect-via-qr-code/)
+- **Send access**. Enter a path for the `.conf` or press **?** to browse folders. Send the profile and the text instructions saved alongside it. [Open a file in AmneziaVPN](https://docs.amnezia.org/documentation/instructions/connect-via-config/)
+- **Several devices**. Choose **Add a batch** to preview the names. If `Family-01` and `Family-02` already exist, you can create `Family-03` and `Family-04` with separate keys or save the first two profiles again.
+
+**Devices** opens the profiles saved on this computer, even without SSH. Select a device to share it again, or press **R** for connection status and revocation. **Check VPN** shows each server's status, the time checked and the A ↔ B tunnel. Open **Servers** to change groups or run setup again.
 
 From a source checkout run `./vpn` (on Windows use `VPN Access.cmd`). Building from source requires Rust 1.94 or newer. [Build and test](docs/operations.en.md#from-source)

@@ -14,12 +14,16 @@
 
 In PowerShell use `.\VPNAccess.exe`. The sharing command prints the path to the recipient's files. The primary profile in the `direct` group terminates the VPN on A. With `original`, A forwards encrypted traffic to B over IPv6. A separate B profile can reach B directly over IPv4. Destination countries come from the IP database. [DB-IP Country Lite, CC BY 4.0](https://db-ip.com/db/download/ip-to-country-lite)
 
-`share` and `share-batch` print each completed path to stdout and progress to stderr. Retrying the same names uses their existing keys. An identical exported file is accepted. Choose another path if the contents differ. For owner profiles, `install --output-dir FOLDER` creates separate `direct` and `original` directories.
+`share` and `share-batch` print each completed path to stdout and progress to stderr. Retrying the same names uses their existing keys. For the next five devices, use `--prefix Family --start 6 --count 5`. The **Add a batch** menu finds available numbers automatically. After an error you can retry from the first unsaved file or save the whole set to another folder. For owner profiles, `install --output-dir FOLDER` creates separate `direct` and `original` directories.
+
+In **Check VPN**, rows A and B show SSH access, gateway status and the last handshake. Press **R** to check again or **D** for details. If one server is unreachable, `status` and `check` print the responding gateway's JSON to stdout, diagnostics to stderr and exit with a nonzero code. In **Devices**, you can export saved profiles and display their QR codes offline. Press **R** to check current access on the gateway.
 
 ## What to back up
 
 - **On the computer**, choose **Encrypted backup → Save backup**. The encrypted archive contains profiles, device keys and controller settings. Use the same password to restore it. If your SSH aliases need a separate configuration file, select its local path during restore or run `./VPNAccess backup-restore copy.tvpn --ssh-config ./ssh.conf`.
 - **On each VPS**, privately back up `/opt/vpn-access-containers` and the Compose volumes `vpn-access-v2_state` and `vpn-access-v2_xray-config`. Restore A's copy to A and B's to B. Existing device profiles rely on the original keys and public ports.
+
+In **Restore a backup**, enter a path or press **?** to select a file. The list opens in the folder of the last archive you saved or restored. The app checks the file format before asking for SSH settings and the password, then verifies integrity during decryption.
 
 The menu picks up the restored pair immediately. If an older version restored the files but still asks for setup, restore that archive again. For an older backup with multiple possible pairs, the app lists the addresses so you can select A and B. The archived language applies when this computer has no saved language preference.
 
