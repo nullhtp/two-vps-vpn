@@ -1,10 +1,14 @@
-use super::{ask, backup_action, confirm, describe, paths, route, Args};
-use anyhow::{ensure, Context, Result};
+mod input;
+mod profiles;
+mod setup;
+use super::{ask, backup_action, route, Args};
+use anyhow::Result;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use input::{field, Back};
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Constraint, Layout, Rect},
@@ -18,13 +22,12 @@ use std::{
     path::Path,
 };
 use vpn_application::Stack;
-use vpn_domain::{numbered_names, DeviceName, Group, Hosts, Language, Role};
-use vpn_platform::store::Store;
+use vpn_domain::{Group, Language};
 
 const ITEMS: &[(&str, &str, &str, &str)] = &[
     (
-        "Set up servers",
-        "Настроить серверы",
+        "Set up two servers",
+        "Настроить два сервера",
         "Connect two VPS, review their ports and start Docker services.",
         "Введите адреса двух VPS, проверьте порты и запустите контейнеры.",
     ),
@@ -70,6 +73,12 @@ const ITEMS: &[(&str, &str, &str, &str)] = &[
         "Save or restore private controller files in an encrypted archive.",
         "Сохраните файлы приложения в зашифрованный архив или восстановите их.",
     ),
+    (
+        "Restore a backup",
+        "Восстановить копию",
+        "Use an encrypted backup to manage an existing VPN.",
+        "Откройте зашифрованный архив, чтобы управлять уже настроенным VPN.",
+    ),
 ];
 struct Screen;
 impl Drop for Screen {
@@ -84,21 +93,47 @@ enum Choice {
     Quit,
 }
 fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Choice> {
+    let visible: &[usize] = if known {
+        &[0, 1, 2, 3, 4, 5, 6, 7]
+    } else {
+        &[0, 8]
+    };
+    *index = (*index).min(visible.len() - 1);
+    let status = if known {
+        l.pick("Server settings saved", "Настройки серверов сохранены")
+    } else {
+        l.pick(
+            "Set up two servers or restore a backup",
+            "Настройте два сервера или восстановите копию",
+        )
+    };
     if !io::stdout().is_terminal() {
-        for (i, (en, ru, ..)) in ITEMS.iter().enumerate() {
+        println!("{status}");
+        for (i, &item) in visible.iter().enumerate() {
+            let (en, ru, ..) = ITEMS[item];
             println!("{}  {}", i + 1, l.pick(en, ru));
         }
-        let v = ask(l.pick("1–8 · L language · Q quit", "1–8 · L язык · Q выход"))?;
-        return Ok(match v.to_lowercase().as_str() {
-            "l" => Choice::Language,
-            "q" | "" => Choice::Quit,
-            n => Choice::Item(
-                n.parse::<usize>()?
-                    .checked_sub(1)
-                    .filter(|i| *i < ITEMS.len())
-                    .context("Choose 1–8")?,
-            ),
-        });
+        loop {
+            let v = ask(&format!(
+                "1–{} · {}",
+                visible.len(),
+                l.pick("L language · Q quit", "L язык · Q выход")
+            ))?;
+            match v.to_lowercase().as_str() {
+                "l" => return Ok(Choice::Language),
+                "q" | "" => return Ok(Choice::Quit),
+                n => {
+                    if let Some(&item) = n
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|v| v.checked_sub(1))
+                        .and_then(|i| visible.get(i))
+                    {
+                        return Ok(Choice::Item(item));
+                    }
+                }
+            }
+        }
     }
     enable_raw_mode()?;
     let _screen = Screen;
@@ -127,13 +162,11 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                             Style::default().fg(teal).add_modifier(Modifier::BOLD),
                         ),
                         Span::raw("   "),
-                        Span::styled(group, Style::default().fg(grey)),
+                        Span::styled(if known { group } else { "" }, Style::default().fg(grey)),
                     ]),
-                    Line::from(l.pick(
-                        "Server and device management",
-                        "Управление серверами и устройствами",
-                    )),
-                ]),
+                    Line::from(status),
+                ])
+                .wrap(Wrap { trim: true }),
                 rows[0],
             );
             let wide = rows[1].width >= 72;
@@ -142,10 +175,13 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                 Constraint::Min(0),
             ])
             .split(rows[1]);
-            let items: Vec<_> = ITEMS
+            let items: Vec<_> = visible
                 .iter()
                 .enumerate()
-                .map(|(i, (en, ru, ..))| ListItem::new(format!(" {}  {}", i + 1, l.pick(en, ru))))
+                .map(|(i, &item)| {
+                    let (en, ru, ..) = ITEMS[item];
+                    ListItem::new(format!(" {}  {}", i + 1, l.pick(en, ru)))
+                })
                 .collect();
             let mut state = ListState::default().with_selected(Some(*index));
             let block = |title: &'static str| {
@@ -169,15 +205,10 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                 &mut state,
             );
             if wide {
-                let descr = ITEMS[*index];
+                let descr = ITEMS[visible[*index]];
                 let panel = block(l.pick(" Details ", " Подробности "));
                 let inner = panel.inner(panes[1]);
                 f.render_widget(panel, panes[1]);
-                let status = if known {
-                    l.pick("A and B configured", "Адреса A и B сохранены")
-                } else {
-                    l.pick("Start with Set up servers", "Начните с настройки серверов")
-                };
                 let area = Rect::new(
                     inner.x + 1,
                     inner.y + 1,
@@ -192,8 +223,6 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                         ),
                         Line::raw(""),
                         Line::raw(l.pick(descr.2, descr.3)),
-                        Line::raw(""),
-                        Line::styled(status, Style::default().fg(grey)),
                     ])
                     .wrap(Wrap { trim: false }),
                     area,
@@ -217,210 +246,131 @@ fn menu(l: Language, index: &mut usize, group: Group, known: bool) -> Result<Cho
                 KeyCode::Esc | KeyCode::Char('q' | 'Q') => return Ok(Choice::Quit),
                 KeyCode::Char('l' | 'L') => return Ok(Choice::Language),
                 KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
-                    *index = (*index + 1) % ITEMS.len()
+                    *index = (*index + 1) % visible.len()
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    *index = (*index + ITEMS.len() - 1) % ITEMS.len()
+                    *index = (*index + visible.len() - 1) % visible.len()
                 }
-                KeyCode::Char(c @ '1'..='8') => {
+                KeyCode::Char(c @ '1'..='8') if (c as usize - '1' as usize) < visible.len() => {
                     *index = c as usize - '1' as usize;
-                    return Ok(Choice::Item(*index));
+                    return Ok(Choice::Item(visible[*index]));
                 }
-                KeyCode::Enter => return Ok(Choice::Item(*index)),
+                KeyCode::Enter => return Ok(Choice::Item(visible[*index])),
                 _ => {}
             }
         }
     }
 }
-fn with_default(label: &str, default: &str) -> Result<String> {
-    let input = ask(&format!("{label} [{default}]"))?;
-    Ok(if input.is_empty() {
-        default.into()
-    } else {
-        input
-    })
-}
-fn server(role: Role, previous: &Hosts, l: Language) -> Result<(String, Option<u16>)> {
-    let (old, port) = previous.endpoint(role);
-    let (login, addr) = old.rsplit_once('@').unwrap_or(("root", old));
-    let host = with_default(
-        &format!(
-            "{} {role} · {}",
-            l.pick("Server", "Сервер"),
-            l.pick("IP or SSH alias", "IP или псевдоним SSH")
-        ),
-        addr,
-    )?;
-    ensure!(!host.is_empty(), "Enter the server address");
-    let user = with_default(
-        l.pick("Login", "Логин"),
-        if old.is_empty() || old.contains('@') {
-            login
-        } else {
-            ""
-        },
-    )?;
-    let port_text = with_default(
-        l.pick(
-            "SSH port (blank uses your SSH settings)",
-            "Порт SSH (пусто — из настроек SSH)",
-        ),
-        &port.map(|p| p.to_string()).unwrap_or_default(),
-    )?;
-    let port = if port_text.is_empty() {
-        None
-    } else {
-        Some(port_text.parse()?)
-    };
-    Ok((
-        if user.is_empty() {
-            host
-        } else {
-            format!("{user}@{host}")
-        },
-        port,
-    ))
-}
-fn setup(stack: &mut Stack, args: &Args, l: Language) -> Result<()> {
-    println!(
-        "{}",
-        l.pick(
-            "Enter SSH access for each server. OpenSSH asks for passwords locally.",
-            "Введите данные SSH каждого сервера. Пароли запросит OpenSSH на этом компьютере."
-        )
-    );
-    let (a, a_port) = server(Role::A, &stack.hosts, l)?;
-    let (b, b_port) = server(Role::B, &stack.hosts, l)?;
-    let hosts = Hosts {
-        a,
-        b,
-        a_port,
-        b_port,
-        ssh_config: stack.hosts.ssh_config.clone(),
-        interactive_login: true,
-    };
-    hosts.validate()?;
-    let candidate = Stack {
-        store: stack.store.clone(),
-        hosts,
-        batch: stack.batch,
-    };
-    let (session, p) = candidate.plan(&args.sni)?;
-    describe(&p, l);
-    confirm(
+fn restore(stack: &mut Stack, args: &Args, l: Language) -> Result<()> {
+    let archive = field(l.pick(
+        "Backup file (/back to cancel)",
+        "Файл копии (/назад для отмены)",
+    ))?;
+    if archive.is_empty() {
+        return Ok(());
+    }
+    let mut config = args.ssh_config.clone();
+    if config.is_none() {
+        loop {
+            let value = field(l.pick(
+                "SSH config on this computer (Enter to keep current SSH settings)",
+                "SSH-конфиг на этом компьютере (Enter для текущих настроек SSH)",
+            ))?;
+            if value.is_empty() {
+                break;
+            }
+            let path = input::path(&value)?;
+            if path.is_file() {
+                config = Some(path);
+                break;
+            }
+            eprintln!(
+                "{}",
+                l.pick(
+                    "File not found. Enter the path again.",
+                    "Файл не найден. Проверьте путь."
+                )
+            );
+        }
+    }
+    backup_action(
+        &stack.store,
+        Path::new(&archive),
         false,
         l,
-        l.pick("Install with these ports?", "Установить с этими портами?"),
+        config.as_deref(),
     )?;
-    let files = candidate.install(
-        session,
-        args.image.as_deref(),
-        args.image_sha256.as_deref(),
-        &p,
-    )?;
-    paths(&files);
-    stack.hosts = candidate.hosts;
-    Ok(())
-}
-fn devices(stack: &Stack, g: Group, l: Language) -> Result<()> {
-    let list = stack.devices(g)?;
-    for (i, d) in list.iter().enumerate() {
-        println!("{}  {}  {}", i + 1, d.name, if d.owner { "★" } else { "" });
-    }
-    let input = ask(l.pick(
-        "Device number (Enter to return)",
-        "Номер устройства (Enter для возврата)",
-    ))?;
-    if input.is_empty() {
-        return Ok(());
-    }
-    let d = input
-        .parse::<usize>()?
-        .checked_sub(1)
-        .and_then(|i| list.get(i))
-        .context("Unknown device")?;
-    let n = DeviceName::parse(&d.name)?;
-    if d.owner {
-        println!("{}", stack.area(g).join("profiles").display());
-        return Ok(());
-    }
-    match ask(l.pick(
-        "1 · Share QR   2 · Revoke   Enter · Return",
-        "1 · QR-код   2 · Отозвать   Enter · Назад",
-    ))?
-    .as_str()
-    {
-        "1" => {
-            let p = stack.qr(g, &n)?;
-            println!("{}", p.display());
-            vpn_platform::desktop::open(&p)?;
-        }
-        "2" => {
-            confirm(
-                false,
-                l,
-                &format!("{} {n}?", l.pick("Revoke", "Отозвать доступ для")),
-            )?;
-            stack.revoke(g, &n, &d.public)?;
-        }
-        _ => {}
-    }
+    stack.hosts = super::hosts(args, &stack.store)?;
+    println!(
+        "{}",
+        stack
+            .store
+            .language()
+            .pick("Backup restored", "Копия восстановлена")
+    );
     Ok(())
 }
 fn item(i: usize, stack: &mut Stack, args: &Args, l: Language, g: Group) -> Result<()> {
     match i {
-        0 => setup(stack, args, l)?,
-        1 => {
-            let n = DeviceName::parse(&ask(l.pick("Device name", "Имя устройства"))?)?;
-            paths(&stack.share(g, &[n])?);
-        }
-        2 => {
-            let prefix = ask(l.pick("Name prefix", "Начало имени"))?;
-            let count = ask(l.pick("How many devices?", "Сколько устройств?"))?.parse()?;
-            paths(&stack.share(g, &numbered_names(&prefix, count, 1)?)?);
-        }
-        3 => devices(stack, g, l)?,
+        0 => setup::run(stack, args, l)?,
+        1 => profiles::add(stack, g, args, l)?,
+        2 => profiles::batch(stack, g, args, l)?,
+        3 => profiles::devices(stack, g, args, l)?,
         4 => {
             for row in stack.check()? {
-                println!("{} · {} · IPv6 ✓", row["role"], row["version"]);
+                let last = profiles::seen(
+                    row["last_handshake"].as_u64().unwrap_or(0),
+                    row["time"].as_u64().unwrap_or(0),
+                    l,
+                );
+                println!("{} · IPv6 ✓ · {last}", row["role"].as_str().unwrap_or("?"));
             }
         }
-        5 => route(stack, g, &ask(l.pick("Website or IP", "Сайт или IP"))?)?,
+        5 => route(stack, g, &field(l.pick("Website or IP", "Сайт или IP"))?)?,
         6 => {
-            let n = ask(l.pick(
-                "1 · Direct (RU exits A immediately)   2 · Original (VPN ends on B)",
-                "1 · Прямой (РФ сразу через A)   2 · Исходный (VPN завершается на B)",
-            ))?;
-            match n.as_str() {
+            match field(l.pick(
+                "1 · VPN ends on A (Russia)   2 · VPN ends on B via A   Enter · Back",
+                "1 · VPN завершается на A (Россия)   2 · VPN на B через A   Enter · Назад",
+            ))?
+            .as_str()
+            {
                 "1" => stack.select(Group::Direct)?,
                 "2" => stack.select(Group::Original)?,
                 _ => {}
             }
         }
-        7 => {
-            let choice = ask(l.pick(
-                "1 · Export   2 · Restore",
-                "1 · Сохранить   2 · Восстановить",
-            ))?;
-            if choice == "1" || choice == "2" {
-                let path = ask(l.pick("Archive path", "Путь к архиву"))?;
-                backup_action(&stack.store, Path::new(&path), choice == "1", l)?;
+        7 => match field(l.pick(
+            "1 · Save backup   2 · Restore   Enter · Back",
+            "1 · Сохранить копию   2 · Восстановить   Enter · Назад",
+        ))?
+        .as_str()
+        {
+            "1" => {
+                let path = field(l.pick("Archive path", "Путь к архиву"))?;
+                if !path.is_empty() {
+                    backup_action(&stack.store, Path::new(&path), true, l, None)?;
+                }
             }
-        }
+            "2" => restore(stack, args, l)?,
+            _ => {}
+        },
+        8 => restore(stack, args, l)?,
         _ => unreachable!(),
     }
     Ok(())
 }
 pub fn run(original: &Stack, args: &Args, mut l: Language) -> Result<()> {
     let mut stack = Stack {
-        store: Store::new(original.store.root().to_owned()),
+        store: original.store.clone(),
         hosts: original.hosts.clone(),
         batch: original.batch,
     };
     let mut index = 0;
     loop {
+        let known =
+            stack.hosts.validate().is_ok() && stack.root().join("deployment.json").is_file();
         let group = stack.group()?;
-        match menu(l, &mut index, group, stack.hosts.validate().is_ok())? {
+        match menu(l, &mut index, group, known)? {
             Choice::Quit => return Ok(()),
             Choice::Language => {
                 l = if l == Language::En {
@@ -431,10 +381,18 @@ pub fn run(original: &Stack, args: &Args, mut l: Language) -> Result<()> {
                 stack.store.set_language(l)?;
             }
             Choice::Item(i) => {
-                if let Err(e) = item(i, &mut stack, args, l, group) {
-                    eprintln!("{e:#}");
+                let completed = match item(i, &mut stack, args, l, group) {
+                    Ok(()) => true,
+                    Err(e) if e.is::<Back>() => continue,
+                    Err(e) => {
+                        eprintln!("{e:#}");
+                        false
+                    }
+                };
+                l = stack.store.language();
+                if !completed || i > 3 {
+                    ask(l.pick("Press Enter to continue.", "Нажмите Enter для возврата."))?;
                 }
-                ask(l.pick("Press Enter to continue.", "Нажмите Enter для возврата."))?;
             }
         }
     }

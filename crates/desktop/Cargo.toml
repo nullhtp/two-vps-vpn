@@ -19,3 +19,6 @@ serde_json.workspace = true
 vpn-domain.workspace = true
 vpn-application.workspace = true
 vpn-platform.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

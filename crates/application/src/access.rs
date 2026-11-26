@@ -23,6 +23,10 @@ struct LocalKey {
     keys: KeyPair,
     confirmed: bool,
 }
+pub enum ShareEvent<'a> {
+    Started(&'a DeviceName),
+    Ready(&'a Path),
+}
 impl Stack {
     pub fn area(&self, group: Group) -> PathBuf {
         self.root().join(if group == Group::Direct {
@@ -112,24 +116,84 @@ impl Stack {
         Ok(paths)
     }
     pub fn share(&self, g: Group, names: &[DeviceName]) -> Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        self.share_to(g, names, None, |event| {
+            if let ShareEvent::Ready(path) = event {
+                paths.push(path.to_owned());
+            }
+        })?;
+        Ok(paths)
+    }
+    pub fn share_to(
+        &self,
+        g: Group,
+        names: &[DeviceName],
+        output: Option<&Path>,
+        mut progress: impl FnMut(ShareEvent<'_>),
+    ) -> Result<()> {
         ensure!(
             names.iter().all(|n| n.folded() != "owner"),
             "Owner is reserved. Enter a device name."
         );
         let _lock = self.store.lock()?;
         let p = self.deployment()?;
+        if let Some(dir) = output {
+            sharing::prepare_export_folder(dir)?;
+        }
         let mut s = self.connect(g.gateway())?;
-        let mut paths = Vec::new();
         for name in names {
+            progress(ShareEvent::Started(name));
             let (key, grant) = self
                 .issue(&p, g, name, &mut s)
                 .with_context(|| format!("Device {name}; repeat the batch to resume"))?;
             let (ip, _, udp) = p.entry(g, false);
             let path = self.guest_file(g, name);
             write_profile(&path, &key, &grant, &grant.address, &format!("{ip}:{udp}"))?;
-            paths.push(sharing::export(&path, name)?);
+            let exported = if let Some(folder) = output {
+                let target = folder.join(format!("{}.conf", name.filename(true)));
+                sharing::copy_profile(&path, &target)
+                    .with_context(|| format!("Save the profile for {name}"))?;
+                target
+            } else {
+                sharing::export(&path, name)?
+            };
+            progress(ShareEvent::Ready(&exported));
         }
-        Ok(paths)
+        Ok(())
+    }
+    pub fn export_device(
+        &self,
+        g: Group,
+        name: &DeviceName,
+        public: Option<&str>,
+        target: &Path,
+    ) -> Result<()> {
+        let _lock = self.store.lock()?;
+        sharing::copy_profile(&self.local_profile(g, name, public)?, target)
+    }
+    pub fn export_owner(&self, g: Group, folder: &Path) -> Result<Vec<PathBuf>> {
+        let _lock = self.store.lock()?;
+        let group = if g == Group::Direct {
+            "direct"
+        } else {
+            "original"
+        };
+        let target = folder.join(group);
+        let profiles = self.area(g).join("profiles");
+        let mut files = Vec::new();
+        for role in if g == Group::Direct {
+            &["A"][..]
+        } else {
+            &["A", "B"][..]
+        } {
+            for format in ["AmneziaVPN.conf", "AWG31.conf", "Xray.txt"] {
+                let filename = format!("{role}-{format}");
+                let path = target.join(&filename);
+                sharing::copy_profile(&profiles.join(filename), &path)?;
+                files.push(path);
+            }
+        }
+        Ok(files)
     }
     pub fn guest_file(&self, g: Group, name: &DeviceName) -> PathBuf {
         self.area(g)
@@ -174,13 +238,27 @@ impl Stack {
         Ok(())
     }
     pub fn qr(&self, g: Group, name: &DeviceName) -> Result<PathBuf> {
+        self.qr_for(g, name, None)
+    }
+    pub fn qr_for(&self, g: Group, name: &DeviceName, public: Option<&str>) -> Result<PathBuf> {
         let _lock = self.store.lock()?;
+        let source = self.local_profile(g, name, public)?;
+        sharing::qr(&source, name, self.store.language())
+    }
+    fn local_profile(&self, g: Group, name: &DeviceName, public: Option<&str>) -> Result<PathBuf> {
         let source = self.guest_file(g, name);
         ensure!(
             fs::metadata(&source).is_ok(),
             "First share this device on this computer"
         );
-        sharing::qr(&source, name, self.store.language())
+        if let Some(public) = public {
+            let local: Option<LocalKey> = store::load(&self.keyfile(g, name))?;
+            ensure!(
+                local.is_some_and(|key| key.keys.public == public),
+                "Restore the backup containing this device key"
+            );
+        }
+        Ok(source)
     }
 }
 fn write_profile(

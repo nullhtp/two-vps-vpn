@@ -1,3 +1,4 @@
+mod progress;
 mod tui;
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, ValueEnum};
@@ -7,7 +8,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-use vpn_application::{format_json, Stack};
+use vpn_application::{access::ShareEvent, format_json, Stack};
 use vpn_domain::{
     batch_names, compose,
     deployment::{Deployment, Request, SiteRoute},
@@ -80,6 +81,12 @@ struct Args {
     ssh_config: Option<PathBuf>,
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "DIRECTORY",
+        help = "Export profiles into this folder (share, share-batch, install or access)"
+    )]
+    output_dir: Option<PathBuf>,
     #[arg(long, value_enum)]
     group: Option<Selection>,
     #[arg(long, default_value = "www.wikipedia.org")]
@@ -117,14 +124,19 @@ fn ask(label: &str) -> Result<String> {
     ensure!(io::stdin().read_line(&mut line)? > 0, "Input closed");
     Ok(line.trim().to_string())
 }
+fn approved(l: Language, label: &str) -> Result<bool> {
+    let answer = ask(&format!("{} [{}]", label, l.pick("y/N", "д/Н")))?;
+    Ok(matches!(
+        answer.to_lowercase().as_str(),
+        "д" | "да" | "y" | "yes"
+    ))
+}
 fn confirm(yes: bool, l: Language, label: &str) -> Result<()> {
-    if !yes {
-        let answer = ask(&format!("{} [{}]", label, l.pick("y/N", "д/Н")))?;
-        ensure!(
-            matches!(answer.to_lowercase().as_str(), "д" | "да" | "y" | "yes"),
-            "Cancelled"
-        );
-    }
+    ensure!(
+        yes || approved(l, label)?,
+        "{}",
+        l.pick("Cancelled", "Отменено")
+    );
     Ok(())
 }
 fn paths(files: &[PathBuf]) {
@@ -150,20 +162,107 @@ fn describe(p: &Deployment, l: Language) {
     println!("B  {}  TCP {}  UDP {}", p.b.v4, p.b.tcp, p.b.udp);
     println!("IPv6  {} ↔ {}  UDP {}", p.a.v6, p.b.v6, p.transit);
 }
-fn backup_action(store: &Store, path: &Path, export: bool, l: Language) -> Result<()> {
+fn backup_action(
+    store: &Store,
+    path: &Path,
+    export: bool,
+    l: Language,
+    config: Option<&Path>,
+) -> Result<()> {
+    let path = store::expand(path);
     let pass = rpassword::prompt_password(l.pick("Backup password: ", "Пароль копии: "))?;
     let n = if export {
         let again = rpassword::prompt_password(l.pick("Repeat password: ", "Повторите пароль: "))?;
-        ensure!(pass == again, "Passwords differ");
-        backup::export(store, path, &pass, None)?
+        ensure!(
+            pass == again,
+            "{}",
+            l.pick("Passwords differ", "Пароли не совпадают")
+        );
+        backup::export(store, &path, &pass, None)?
     } else {
-        backup::restore(store, path, &pass)?
+        backup::restore_with(store, &path, &pass, config, |pairs| {
+            println!(
+                "{}",
+                l.pick(
+                    "Choose the active pair from this older backup",
+                    "Выберите активную пару из этой старой копии"
+                )
+            );
+            for (i, (id, p)) in pairs.iter().enumerate() {
+                println!("{} · A {} · B {} · {}", i + 1, p.a.v4, p.b.v4, id);
+            }
+            loop {
+                let text = ask(l.pick(
+                    "Pair number (Enter to cancel)",
+                    "Номер пары (Enter для отмены)",
+                ))?;
+                ensure!(!text.is_empty(), "{}", l.pick("Cancelled", "Отменено"));
+                if let Some((id, _)) = text
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|n| pairs.get(n))
+                {
+                    return Ok(id.clone());
+                }
+            }
+        })?
     };
     println!("{} {n}", l.pick("Files processed", "Обработано файлов"));
     Ok(())
 }
+fn issue_profiles(
+    stack: &Stack,
+    group: Group,
+    names: &[DeviceName],
+    dir: Option<&Path>,
+    completed: &mut usize,
+    l: Language,
+) -> Result<()> {
+    let total = names.len();
+    stack
+        .share_to(group, &names[*completed..], dir, |event| match event {
+            ShareEvent::Started(name) => eprintln!(
+                "{} {}/{} · {name}",
+                l.pick("Preparing", "Готовим"),
+                *completed + 1,
+                total
+            ),
+            ShareEvent::Ready(path) => {
+                *completed += 1;
+                println!("{}", path.display());
+                eprintln!("{} {}/{total}", l.pick("Ready", "Готово"), *completed);
+            }
+        })
+        .map_err(|e| profile_error(e, l))
+        .with_context(|| {
+            format!(
+                "{} {}/{total}. {}",
+                l.pick("Saved", "Сохранено"),
+                *completed,
+                l.pick(
+                    "Retry with the same device names to resume.",
+                    "Для продолжения повторите выдачу с теми же именами."
+                )
+            )
+        })
+}
+fn profile_error(error: anyhow::Error, l: Language) -> anyhow::Error {
+    if error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
+    {
+        error.context(l.pick(
+            "A file with different contents is already there. Choose a new name or folder.",
+            "Файл с таким именем уже существует и отличается. Выберите другое имя или папку.",
+        ))
+    } else {
+        error
+    }
+}
 fn hosts(args: &Args, store: &Store) -> Result<Hosts> {
     let mut h = store.hosts()?.unwrap_or_default();
+    let previous = h.clone();
     if let Some(a) = &args.a {
         h.a = a.clone();
         h.a_port = args.a_port;
@@ -180,6 +279,9 @@ fn hosts(args: &Args, store: &Store) -> Result<Hosts> {
     }
     if args.ssh_config.is_some() {
         h.ssh_config = args.ssh_config.clone()
+    }
+    if !previous.same_endpoints(&h) {
+        h.profile_store = None;
     }
     Ok(h)
 }
@@ -212,7 +314,7 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
     match args.action {
         Action::Access => return tui::run(stack, args, l),
         Action::Plan | Action::Install => {
-            let (session, p) = stack.plan(&args.sni)?;
+            let (session, p) = progress::run(l, |report| stack.plan_with(&args.sni, report))?;
             describe(&p, l);
             if matches!(args.action, Action::Install) {
                 confirm(
@@ -223,12 +325,26 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
                         "Установить контейнеры на эти серверы?",
                     ),
                 )?;
-                paths(&stack.install(
-                    session,
-                    args.image.as_deref(),
-                    args.image_sha256.as_deref(),
-                    &p,
-                )?);
+                let files = progress::run(l, |report| {
+                    stack.install_with(
+                        session,
+                        args.image.as_deref(),
+                        args.image_sha256.as_deref(),
+                        &p,
+                        report,
+                    )
+                })?;
+                if let Some(dir) = &args.output_dir {
+                    for group in [Group::Direct, Group::Original] {
+                        paths(
+                            &stack
+                                .export_owner(group, dir)
+                                .map_err(|e| profile_error(e, l))?,
+                        );
+                    }
+                } else {
+                    paths(&files);
+                }
             }
         }
         Action::Status | Action::Versions => println!(
@@ -251,7 +367,16 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
                 })?)?
             );
         }
-        Action::Share => paths(&stack.share(g, &[DeviceName::parse(required(args)?)?])?),
+        Action::Share => {
+            issue_profiles(
+                stack,
+                g,
+                &[DeviceName::parse(required(args)?)?],
+                args.output_dir.as_deref(),
+                &mut 0,
+                l,
+            )?;
+        }
         Action::ShareBatch => {
             let names = if let Some(prefix) = &args.prefix {
                 numbered_names(prefix, args.count.context("Choose --count")?, args.start)?
@@ -266,7 +391,7 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
                 };
                 batch_names(&text)?
             };
-            paths(&stack.share(g, &names)?);
+            issue_profiles(stack, g, &names, args.output_dir.as_deref(), &mut 0, l)?;
         }
         Action::Users => {
             for d in stack.devices(g)? {
@@ -320,16 +445,27 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
             Path::new(required(args)?),
             matches!(args.action, Action::BackupExport),
             l,
+            args.ssh_config.as_deref(),
         )?,
         Action::Compose => unreachable!(),
     }
     Ok(())
 }
 fn run() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
     if args.self_test || args.app_version {
         println!("VPNAccess {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if let Some(dir) = args.output_dir.take() {
+        ensure!(
+            matches!(
+                args.action,
+                Action::Install | Action::Share | Action::ShareBatch | Action::Access
+            ),
+            "--output-dir is supported by install, access, share and share-batch"
+        );
+        args.output_dir = Some(std::path::absolute(store::expand(&dir))?);
     }
     if matches!(args.action, Action::Compose) {
         let p: Deployment = serde_json::from_slice(&fs::read(required(&args)?)?)?;
@@ -357,6 +493,7 @@ fn run() -> Result<()> {
             Path::new(required(&args)?),
             matches!(args.action, Action::BackupExport),
             l,
+            args.ssh_config.as_deref(),
         );
     }
     let stack = Stack {

@@ -6,7 +6,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use vpn_domain::{
     compose,
@@ -28,6 +28,23 @@ pub struct Pair {
     pub a: Ssh,
     pub b: Ssh,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallEvent {
+    Connecting(Role),
+    Inspecting,
+    VerifyingImage,
+    Docker(Role),
+    Upload { role: Role, sent: u64, total: u64 },
+    LoadingImage(Role),
+    Configuring(Role),
+    Linking,
+    Validating(Role),
+    Starting(Role),
+    Profiles,
+    CheckingLink,
+    LinkReady,
+    LinkPending(String),
+}
 impl Pair {
     fn get(&mut self, r: Role) -> &mut Ssh {
         match r {
@@ -44,7 +61,7 @@ impl Stack {
         self.store
             .root()
             .join("containers")
-            .join(self.hosts.fingerprint())
+            .join(self.hosts.storage_id())
     }
     pub fn deployment(&self) -> Result<Deployment> {
         let p: Deployment = store::load(&self.root().join("deployment.json"))?
@@ -62,7 +79,19 @@ impl Stack {
         })
     }
     pub fn plan(&self, sni: &str) -> Result<(Pair, Deployment)> {
-        let mut pair = self.pair()?;
+        self.plan_with(sni, &mut |_| {})
+    }
+    pub fn plan_with(
+        &self,
+        sni: &str,
+        report: &mut dyn FnMut(InstallEvent),
+    ) -> Result<(Pair, Deployment)> {
+        report(InstallEvent::Connecting(Role::A));
+        let a = self.connect(Role::A)?;
+        report(InstallEvent::Connecting(Role::B));
+        let b = self.connect(Role::B)?;
+        let mut pair = Pair { a, b };
+        report(InstallEvent::Inspecting);
         let deployment = plan::discover(&mut pair.a, &mut pair.b, sni)?;
         Ok((pair, deployment))
     }
@@ -76,29 +105,56 @@ impl Stack {
     }
     pub fn install(
         &self,
-        mut pair: Pair,
+        pair: Pair,
         image: Option<&Path>,
         checksum: Option<&str>,
         approved: &Deployment,
     ) -> Result<Vec<PathBuf>> {
+        self.install_with(pair, image, checksum, approved, &mut |_| {})
+    }
+    pub fn install_with(
+        &self,
+        mut pair: Pair,
+        image: Option<&Path>,
+        checksum: Option<&str>,
+        approved: &Deployment,
+        report: &mut dyn FnMut(InstallEvent),
+    ) -> Result<Vec<PathBuf>> {
+        report(InstallEvent::VerifyingImage);
         let image = Image::open(image, checksum)?;
         let _lock = self.store.lock()?;
+        report(InstallEvent::Inspecting);
         let p = plan::discover(&mut pair.a, &mut pair.b, &approved.sni)?;
         ensure!(
             &p == approved,
             "Server addresses or ports changed. Review the new plan before installing."
         );
+        if let Some(previous) = store::load::<Deployment>(&self.root().join("deployment.json"))? {
+            ensure!(
+                previous.pair == p.pair,
+                "These SSH addresses now point to a different server pair"
+            );
+        }
         let plan_data = serde_json::to_vec(&p)?;
         for role in [Role::B, Role::A] {
             let remote = pair.get(role);
+            report(InstallEvent::Docker(role));
             remote
                 .call("install-docker", &[])
                 .with_context(|| format!("Server {role} needs Docker Engine and Compose v2"))?;
             remote.call("stage", &plan_data)?;
             let id = remote.call("image-present", &[]).unwrap_or_default();
             if !image.matches(&id) {
-                remote.file("image-load", &image.path)?;
+                remote
+                    .file_with_progress("image-load", &image.path, |sent, total| {
+                        report(InstallEvent::Upload { role, sent, total });
+                        if sent == total {
+                            report(InstallEvent::LoadingImage(role));
+                        }
+                    })
+                    .with_context(|| format!("Transfer or load the image on server {role}"))?;
             }
+            report(InstallEvent::Configuring(role));
             ensure!(
                 image.matches(&remote.call("image-present", &[])?),
                 "Server {role} loaded a different image"
@@ -109,6 +165,7 @@ impl Stack {
                 &serde_json::to_vec_pretty(&compose::project(&p, role)?)?,
             )?;
         }
+        report(InstallEvent::Linking);
         let mut initialize = |role| {
             rpc::<LinkOffer>(
                 pair.get(role),
@@ -137,19 +194,28 @@ impl Stack {
             )?;
         }
         for role in [Role::B, Role::A] {
+            report(InstallEvent::Validating(role));
             pair.get(role).call("validate", &[])?;
         }
         // Save both identities on disk before bringing up services so a partial install can be inspected or retried.
         store::write_json(&self.root().join("deployment.json"), &p)?;
         self.store.save_hosts(&self.hosts)?;
         for role in [Role::B, Role::A] {
+            report(InstallEvent::Starting(role));
             pair.get(role)
                 .call("up", &[])
                 .with_context(|| format!("Start container services on {role}"))?;
         }
         let mut files = Vec::new();
+        report(InstallEvent::Profiles);
         for group in [Group::Direct, Group::Original] {
             files.extend(self.owner(&p, group, pair.get(group.gateway()))?);
+        }
+        drop(_lock);
+        report(InstallEvent::CheckingLink);
+        match wait_for_link(&mut pair, &p.pair) {
+            Ok(()) => report(InstallEvent::LinkReady),
+            Err(e) => report(InstallEvent::LinkPending(format!("{e:#}"))),
         }
         Ok(files)
     }
@@ -164,21 +230,7 @@ impl Stack {
     pub fn check(&self) -> Result<Vec<Value>> {
         let rows = self.both(|pair| Request::Status { pair })?;
         for row in &rows {
-            ensure!(
-                row["healthy"] == true,
-                "Gateway {} is unhealthy",
-                row["role"]
-            );
-            let age = row["time"]
-                .as_u64()
-                .zip(row["last_handshake"].as_u64())
-                .filter(|(_, t)| *t > 0)
-                .map(|(n, t)| Duration::from_secs(n.saturating_sub(t)));
-            ensure!(
-                age.is_some_and(|a| a < Duration::from_secs(210)),
-                "No recent IPv6 tunnel handshake on {}",
-                row["role"]
-            );
+            check_status(row)?;
         }
         Ok(rows)
     }
@@ -204,6 +256,39 @@ impl Stack {
     ) -> Result<T> {
         let p = self.deployment()?;
         rpc(&mut self.connect(group.gateway())?, "rpc", &make(p.pair))
+    }
+}
+fn check_status(row: &Value) -> Result<()> {
+    ensure!(
+        row["healthy"] == true,
+        "Gateway {} is unhealthy",
+        row["role"]
+    );
+    let age = row["time"]
+        .as_u64()
+        .zip(row["last_handshake"].as_u64())
+        .filter(|(_, stamp)| *stamp > 0)
+        .map(|(now, stamp)| now.saturating_sub(stamp));
+    ensure!(
+        age.is_some_and(|s| s < 210),
+        "No recent IPv6 tunnel handshake on {}",
+        row["role"]
+    );
+    Ok(())
+}
+fn wait_for_link(pair: &mut Pair, id: &str) -> Result<()> {
+    let request = Request::Status {
+        pair: id.to_owned(),
+    };
+    let since = Instant::now();
+    loop {
+        let a: Value = rpc(&mut pair.a, "rpc", &request)?;
+        let b: Value = rpc(&mut pair.b, "rpc", &request)?;
+        let status = check_status(&a).and_then(|()| check_status(&b));
+        if status.is_ok() || since.elapsed() >= Duration::from_secs(20) {
+            return status;
+        }
+        std::thread::sleep(Duration::from_secs(2));
     }
 }
 pub fn format_json(item: &impl Serialize) -> Result<String> {

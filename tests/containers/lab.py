@@ -111,7 +111,7 @@ class Lab:
             **kw,
         )
 
-    def cli(self, *args, check=True):
+    def cli(self, *args, check=True, data=None):
         return run(
             self.desktop,
             *args,
@@ -125,6 +125,7 @@ class Lab:
             "--state-dir",
             self.state,
             check=check,
+            data=data,
             timeout=600,
         )
 
@@ -529,7 +530,9 @@ http { access_log off; server {
             "--yes",
         ]
         print("Installing through the native controller over SSH", flush=True)
-        self.cli(*install)
+        owner_copies = self.tmp / "owner copies"
+        installed = self.cli(*install, "--output-dir", owner_copies)
+        assert "100%" in installed.stderr.decode()
         deployment = json.loads(
             next(self.state.glob("containers/*/deployment.json")).read_text()
         )
@@ -541,6 +544,11 @@ http { access_log off; server {
         )
         self.start_clients()
         root = next((self.state / "containers").iterdir())
+        for group, count in (("direct", 3), ("original", 6)):
+            copies = list((owner_copies / group).iterdir())
+            assert len(copies) == count
+            for path in copies:
+                assert path.read_bytes() == (root / group / "profiles" / path.name).read_bytes()
         for role, peer in (("a", "20"), ("b", "10")):
             line = self.node(
                 role, "exec", "-T", "gateway", "awg", "show", "va-link", "endpoints"
@@ -559,18 +567,30 @@ http { access_log off; server {
                     f"{group}/{entry} {proto}: HTTPS IPv4/IPv6 exits A for RU and B for world",
                     flush=True,
                 )
-        names = (
-            self.cli("share-batch", "--prefix", "Тест", "--count", "2")
-            .stdout.decode()
-            .splitlines()
-        )
+        out = self.tmp / "device copies"
+        out.mkdir()
+        conflict = out / "Тест-02.conf"
+        conflict.write_text("existing file")
+        batch = ["share-batch", "--prefix", "Тест", "--count", "2", "--output-dir", out]
+        partial = self.cli(*batch, check=False)
+        assert partial.returncode != 0
+        assert partial.stdout.decode().splitlines() == [str(out / "Тест-01.conf")]
+        assert conflict.read_text() == "existing file" and b"1/2" in partial.stderr
+        conflict.unlink()
+        names = self.cli(*batch).stdout.decode().splitlines()
         assert len(names) == 2
         first = Path(names[0])
+        assert first.parent == out
+        internal = Path(self.cli("share", "Тест-01").stdout.decode().strip())
+        assert internal != first and internal.read_bytes() == first.read_bytes()
         assert first.read_bytes() != Path(names[1]).read_bytes()
         assert len(self.cli("users").stdout.decode().splitlines()) == 3
         self.cli("qr", "Тест-01")
         self.awg(first)
         self.https("AmneziaWG", "world")
+        listing = self.cli("access", data=b"4\n\nq\n").stdout.decode()
+        assert any("Тест-01" in line and ("Last seen" in line or "Последняя связь" in line)
+                   for line in listing.splitlines())
         self.cli("revoke", "Тест-01", "--yes")
         self.https("AmneziaWG", "world", reachable=False)
         row = self.cli("route", V4 + "31").stdout.decode()
@@ -600,7 +620,26 @@ http { access_log off; server {
             ).stdout.strip()
             == b"true"
         )
-        self.cli(*install)
+        # Reinstall using the menu. Correct B's port in place, issue an individual
+        # profile, display its QR and save a named copy before returning to Home.
+        menu_file = self.tmp / "menu export" / "My phone.conf"
+        answers = [
+            "1", "", "", "", "", "", "invalid-port", "", "yes",
+            "1", "TUI Phone", "1", "2", str(menu_file), "", "3", "", "q",
+        ]
+        menu = self.cli("access", *install[1:], data=("\n".join(answers) + "\n").encode())
+        assert b"Scan.html" in menu.stdout and b"65535" in menu.stderr
+        assert menu_file.is_file()
+        assert json.loads((self.state / "export-folder.json").read_text()) == str(menu_file.parent)
+        assert menu_file.read_bytes() == Path(self.cli("share", "TUI Phone").stdout.decode().strip()).read_bytes()
+        collision = out / "Team-02.conf"
+        collision.write_text("another profile")
+        alternative = self.tmp / "alternative folder"
+        answers = ["3", "Team", "2", str(out), "2", str(alternative), "", "q"]
+        retry = self.cli("access", data=("\n".join(answers) + "\n").encode())
+        assert b"1/2" in retry.stderr and collision.read_text() == "another profile"
+        assert (out / "Team-01.conf").read_bytes() == (alternative / "Team-01.conf").read_bytes()
+        assert (alternative / "Team-02.conf").is_file()
         assert (root / "direct/profiles/A-AWG31.conf").read_bytes() == keep
         assert "Тест-02" in self.cli("users").stdout.decode()
         wait_for(

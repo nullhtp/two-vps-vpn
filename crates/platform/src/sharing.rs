@@ -3,8 +3,10 @@ use anyhow::{Context, Result};
 use qrcode::{EcLevel, QrCode};
 use std::{
     fs,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
+use tempfile::NamedTempFile;
 use vpn_domain::{
     profile::{amnezia_payload, qr_chunks, share_link},
     DeviceName, Language,
@@ -18,6 +20,41 @@ pub fn export(source: &Path, name: &DeviceName) -> Result<PathBuf> {
     let path = folder.join(format!("{}.conf", name.filename(true)));
     atomic(&path, &fs::read(source)?)?;
     Ok(path)
+}
+
+pub fn prepare_export_folder(folder: &Path) -> Result<()> {
+    if !folder.is_dir() {
+        private_dir(folder)?;
+    }
+    Ok(())
+}
+
+/// Publish a complete copy without replacing a different profile. Identical
+/// files count as successful exports when a batch is retried.
+pub fn copy_profile(source: &Path, target: &Path) -> Result<()> {
+    let folder = target
+        .parent()
+        .context("Choose a filename for the profile")?;
+    prepare_export_folder(folder)?;
+    let bytes = fs::read(source).with_context(|| format!("Read profile {}", source.display()))?;
+    let mut temp = NamedTempFile::new_in(folder)?;
+    temp.write_all(&bytes)?;
+    temp.as_file().sync_all()?;
+    match temp.persist_noclobber(target) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+            let meta = fs::symlink_metadata(target)?;
+            if meta.is_file() && meta.len() == bytes.len() as u64 && fs::read(target)? == bytes {
+                return Ok(());
+            }
+            Err(std::io::Error::new(
+                ErrorKind::AlreadyExists,
+                format!("A different file already exists: {}", target.display()),
+            )
+            .into())
+        }
+        Err(e) => Err(e.error).with_context(|| format!("Save profile {}", target.display())),
+    }
 }
 pub fn qr(source: &Path, name: &DeviceName, lang: Language) -> Result<PathBuf> {
     let folder = source.parent().context("Missing profile folder")?;

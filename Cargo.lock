@@ -1493,6 +1493,7 @@ dependencies = [
  "ratatui",
  "rpassword",
  "serde_json",
+ "tempfile",
  "vpn-application",
  "vpn-domain",
  "vpn-platform",

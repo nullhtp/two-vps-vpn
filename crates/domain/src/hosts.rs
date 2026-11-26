@@ -71,6 +71,9 @@ pub struct Hosts {
     pub b_port: Option<u16>,
     #[serde(default)]
     pub ssh_config: Option<PathBuf>,
+    /// Original profile directory when the SSH transport settings change during a restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_store: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interactive_login: bool,
 }
@@ -84,12 +87,28 @@ pub fn valid_host(s: &str) -> bool {
 }
 impl Hosts {
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.profile_store
+                .as_deref()
+                .is_none_or(|id| hex_id(id, 24)),
+            "Invalid profile directory identity"
+        );
         for role in [Role::A, Role::B] {
             let (host, port) = self.endpoint(role);
             ensure!(valid_host(host), "Enter an SSH alias or user@host address.");
             ensure!(port != Some(0), "SSH ports must be between 1 and 65535.");
         }
         Ok(())
+    }
+    pub fn storage_id(&self) -> String {
+        self.profile_store
+            .clone()
+            .unwrap_or_else(|| self.fingerprint())
+    }
+    pub fn same_endpoints(&self, other: &Self) -> bool {
+        [Role::A, Role::B]
+            .into_iter()
+            .all(|role| self.endpoint(role) == other.endpoint(role))
     }
     pub fn endpoint(&self, r: Role) -> (&str, Option<u16>) {
         match r {

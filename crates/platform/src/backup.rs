@@ -14,7 +14,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-use vpn_domain::{deployment::Deployment, digest, hosts::hex_id, DeviceName, Hosts};
+use vpn_domain::{deployment::Deployment, digest, hosts::hex_id, DeviceName, Hosts, Language};
 use walkdir::WalkDir;
 use zeroize::Zeroizing;
 
@@ -95,10 +95,17 @@ fn safe(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(p)
 }
 fn sanitized(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if name == "language.json" {
+        return Ok(serde_json::to_vec(&serde_json::from_slice::<Language>(
+            &bytes,
+        )?)?);
+    }
     if name == "hosts.json" {
         let mut h: Hosts = serde_json::from_slice(&bytes)?;
         h.validate()?;
+        let id = h.storage_id();
         h.ssh_config = None;
+        h.profile_store = (id != h.fingerprint()).then_some(id);
         let mut out = serde_json::to_value(h)?;
         out.as_object_mut().unwrap().remove("ssh_config");
         return Ok(serde_json::to_vec(&out)?);
@@ -262,7 +269,18 @@ pub fn export(store: &Store, path: &Path, pass: &str, extra: Option<&Path>) -> R
     );
     let _lock = store.lock()?;
     finish(store)?;
-    let files = gather(store, extra)?;
+    let mut files = gather(store, extra)?;
+    if let Some(h) = store.hosts()? {
+        let id = h.storage_id();
+        if files.contains_key(&format!("containers/{id}/deployment.json")) {
+            let encoded = files
+                .get_mut("hosts.json")
+                .context("Missing SSH addresses")?;
+            let mut portable: Value = serde_json::from_slice(&STANDARD.decode(&*encoded)?)?;
+            portable["profile_store"] = json!(id);
+            *encoded = STANDARD.encode(serde_json::to_vec(&portable)?);
+        }
+    }
     let mut header = MAGIC.to_vec();
     header.push(
         if files
@@ -295,6 +313,39 @@ pub fn export(store: &Store, path: &Path, pass: &str, extra: Option<&Path>) -> R
     f.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(files.len())
 }
+/// Older controllers could restore all keys but leave hosts.json pointing at a
+/// nonexistent deployment. Only that orphaned binding may be replaced.
+fn check_existing(store: &Store, name: &str, path: &Path, incoming: &[u8]) -> Result<bool> {
+    if !path.try_exists()? || name == "language.json" {
+        return Ok(false);
+    }
+    let existing = fs::read(path)?;
+    if existing == incoming {
+        return Ok(false);
+    }
+    if name == "hosts.json" {
+        let old: Hosts = serde_json::from_slice(&existing)?;
+        let next: Hosts = serde_json::from_slice(incoming)?;
+        if old.ssh_config.is_none()
+            && old.profile_store.is_none()
+            && next.profile_store.is_some()
+            && old.same_endpoints(&next)
+            && !store
+                .root()
+                .join("containers")
+                .join(old.storage_id())
+                .join("deployment.json")
+                .try_exists()?
+        {
+            return Ok(true);
+        }
+    }
+    ensure!(
+        sanitized(name, existing)? == sanitized(name, incoming.to_vec())?,
+        "Conflicting existing file: {name}"
+    );
+    Ok(false)
+}
 fn finish(store: &Store) -> Result<()> {
     let root = store.root();
     let dir = root.join(".restore-pending");
@@ -307,6 +358,7 @@ fn finish(store: &Store) -> Result<()> {
         "Invalid restore transaction"
     );
     let manifest: Files = serde_json::from_slice(&fs::read(dir.join("manifest"))?)?;
+    let mut rebind_hosts = false;
     for (name, hash) in &manifest {
         let path = safe(root, name)?;
         ensure!(
@@ -315,16 +367,13 @@ fn finish(store: &Store) -> Result<()> {
         );
         let raw = fs::read(dir.join(hash))?;
         ensure!(digest(&raw) == *hash, "Damaged staging file");
-        if path.exists() {
-            ensure!(
-                sanitized(name, fs::read(&path)?)? == sanitized(name, raw)?,
-                "Conflicting existing file: {name}"
-            );
-        }
+        rebind_hosts |= check_existing(store, name, &path, &raw)?;
     }
     for (name, hash) in manifest {
         let path = safe(root, &name)?;
-        if !path.exists() {
+        if name == "hosts.json" && rebind_hosts {
+            atomic(&path, &fs::read(dir.join(hash))?)?;
+        } else if !path.exists() {
             private_dir(path.parent().unwrap())?;
             fs::hard_link(dir.join(hash), path)?;
         }
@@ -334,6 +383,83 @@ fn finish(store: &Store) -> Result<()> {
     Ok(())
 }
 pub fn restore(store: &Store, path: &Path, pass: &str) -> Result<usize> {
+    restore_with(store, path, pass, None, |_| {
+        bail!("Choose the active server pair in the Restore menu")
+    })
+}
+
+/// Older v2 archives omitted the active SSH fingerprint. Resolve it from their
+/// authenticated manifests before publishing any files to the state directory.
+fn bind_profiles(
+    files: &mut Files,
+    config: Option<&Path>,
+    choose: impl FnOnce(&[(String, Deployment)]) -> Result<String>,
+) -> Result<()> {
+    let Some(encoded) = files.get("hosts.json") else {
+        return Ok(());
+    };
+    let mut h: Hosts = serde_json::from_slice(&STANDARD.decode(encoded)?)?;
+    h.validate()?;
+    h.ssh_config = None;
+    let mut pairs = Vec::new();
+    for (name, encoded) in files.iter() {
+        if let ["containers", id, "deployment.json"] =
+            name.split('/').collect::<Vec<_>>().as_slice()
+        {
+            ensure!(hex_id(id, 24), "Invalid profile directory identity");
+            let deployment: Deployment = serde_json::from_slice(&STANDARD.decode(encoded)?)?;
+            deployment.validate()?;
+            pairs.push((id.to_string(), deployment));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    if let Some(id) = &h.profile_store {
+        ensure!(
+            pairs.iter().any(|(key, _)| key == id),
+            "The active deployment is missing from the backup"
+        );
+        return Ok(());
+    }
+    let default = h.fingerprint();
+    let mut transport = h.clone();
+    transport.ssh_config = config.map(Path::to_owned);
+    let transport_id = transport.fingerprint();
+    let id = if config.is_some() && pairs.iter().any(|(id, _)| id == &transport_id) {
+        transport_id
+    } else if pairs.len() == 1 {
+        pairs[0].0.clone()
+    } else {
+        let id = choose(&pairs)?;
+        ensure!(
+            pairs.iter().any(|(key, _)| key == &id),
+            "Unknown server pair"
+        );
+        id
+    };
+    h.profile_store = (id != default).then_some(id);
+    files.insert(
+        "hosts.json".into(),
+        STANDARD.encode(serde_json::to_vec(&h)?),
+    );
+    Ok(())
+}
+
+pub fn restore_with(
+    store: &Store,
+    path: &Path,
+    pass: &str,
+    config: Option<&Path>,
+    choose: impl FnOnce(&[(String, Deployment)]) -> Result<String>,
+) -> Result<usize> {
+    if let Some(path) = config {
+        ensure!(
+            path.is_file(),
+            "SSH configuration file not found: {}",
+            path.display()
+        );
+    }
     ensure!(
         fs::metadata(path)?.len() <= LIMIT,
         "Backup exceeds size limit"
@@ -354,11 +480,13 @@ pub fn restore(store: &Store, path: &Path, pass: &str) -> Result<usize> {
             },
         )
         .map_err(|_| anyhow::anyhow!("Incorrect password or damaged backup."))?;
-    let files: Files = serde_json::from_slice(&plain)?;
+    let mut files: Files = serde_json::from_slice(&plain)?;
     ensure!(
         !files.is_empty() && files.len() <= 10_000,
         "Invalid backup file list"
     );
+    bind_profiles(&mut files, config, choose)?;
+    let set_config = config.filter(|_| files.contains_key("hosts.json"));
     let _lock = store.lock()?;
     finish(store)?;
     let root = store.root();
@@ -371,9 +499,7 @@ pub fn restore(store: &Store, path: &Path, pass: &str) -> Result<usize> {
         let target = safe(root, &name)?;
         ensure!(names.insert(name.to_lowercase()), "Duplicate backup path");
         let bytes = sanitized(&name, STANDARD.decode(encoded)?)?;
-        if target.exists() && sanitized(&name, fs::read(target)?)? != bytes {
-            bail!("Conflicting existing file: {name}");
-        }
+        check_existing(store, &name, &target, &bytes)?;
         let hash = digest(&bytes);
         let part = stage.join(&hash);
         if !part.exists() {
@@ -384,5 +510,54 @@ pub fn restore(store: &Store, path: &Path, pass: &str) -> Result<usize> {
     atomic(&stage.join("manifest"), &serde_json::to_vec(&manifest)?)?;
     fs::rename(stage, root.join(".restore-pending"))?;
     finish(store)?;
+    if let Some(path) = set_config {
+        let mut h = store.hosts()?.context("Missing restored SSH addresses")?;
+        h.profile_store = Some(h.storage_id());
+        h.ssh_config = Some(std::path::absolute(path)?);
+        store.save_hosts(&h)?;
+    }
     Ok(manifest.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_archives_recover_one_pair_and_ask_when_aliases_are_ambiguous() {
+        let hosts = Hosts {
+            a: "qa-a".into(),
+            b: "qa-b".into(),
+            ..Default::default()
+        };
+        let other = "abcdef0123456789abcdef01";
+        let plan = json!({"format":2,"pair":"1234567890abcdef00",
+            "a":{"v4":"192.0.2.10","v6":"2001:db8::10","tcp":443,"udp":1234},
+            "b":{"v4":"192.0.2.20","v6":"2001:db8::20","tcp":443,"udp":1234},
+            "relay_tcp":8443,"relay_udp":1236,"transit":51873,"sni":"example.org"});
+        let plan = STANDARD.encode(serde_json::to_vec(&plan).unwrap());
+        let original = STANDARD.encode(serde_json::to_vec(&hosts).unwrap());
+        let mut files = Files::from([
+            ("hosts.json".into(), original.clone()),
+            (format!("containers/{other}/deployment.json"), plan.clone()),
+        ]);
+        bind_profiles(&mut files, None, |_| panic!("only one deployment")).unwrap();
+        let read = |f: &Files| {
+            serde_json::from_slice::<Hosts>(&STANDARD.decode(&f["hosts.json"]).unwrap())
+                .unwrap()
+                .storage_id()
+        };
+        assert_eq!(read(&files), other);
+        files.insert("hosts.json".into(), original);
+        files.insert(
+            format!("containers/{}/deployment.json", hosts.fingerprint()),
+            plan,
+        );
+        bind_profiles(&mut files, None, |pairs| {
+            assert_eq!(pairs.len(), 2);
+            Ok(other.into())
+        })
+        .unwrap();
+        assert_eq!(read(&files), other);
+    }
 }

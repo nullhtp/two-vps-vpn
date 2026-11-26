@@ -2,7 +2,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::de::DeserializeOwned;
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc,
@@ -153,10 +153,7 @@ impl Ssh {
             }),
         }
     }
-    fn send(&mut self, op: &str, n: u64, mut body: impl Read) -> Result<Vec<u8>> {
-        writeln!(self.input, "{op} {n}")?;
-        let written = io::copy(&mut body, &mut self.input)?;
-        ensure!(written == n, "Input size changed");
+    fn reply(&mut self, op: &str) -> Result<Vec<u8>> {
         self.input.flush()?;
         let mut reply = String::new();
         self.out.read_line(&mut reply)?;
@@ -171,17 +168,45 @@ impl Ssh {
         Ok(data)
     }
     pub fn call(&mut self, op: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        self.send(op, bytes.len() as u64, bytes)
+        writeln!(self.input, "{op} {}", bytes.len())?;
+        self.input.write_all(bytes)?;
+        self.reply(op)
     }
     pub fn json<T: DeserializeOwned>(&mut self, op: &str, bytes: &[u8]) -> Result<T> {
         serde_json::from_slice(&self.call(op, bytes)?)
             .with_context(|| format!("Invalid {op} response from {}", self.role))
     }
     pub fn file(&mut self, op: &str, path: &Path) -> Result<()> {
-        let file = File::open(path)?;
+        self.file_with_progress(op, path, |_, _| {})
+    }
+    pub fn file_with_progress(
+        &mut self,
+        op: &str,
+        path: &Path,
+        mut progress: impl FnMut(u64, u64),
+    ) -> Result<()> {
+        let mut file = File::open(path)?;
         let n = file.metadata()?.len();
         ensure!(n <= 512 << 20, "Image archive is too large");
-        self.send(op, n, file)?;
+        writeln!(self.input, "{op} {n}")?;
+        let mut buf = [0; 64 * 1024];
+        let mut sent = 0;
+        progress(sent, n);
+        loop {
+            let size = match file.read(&mut buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if size == 0 {
+                break;
+            }
+            ensure!(sent + size as u64 <= n, "Input size changed");
+            self.input.write_all(&buf[..size])?;
+            sent += size as u64;
+            progress(sent, n);
+        }
+        ensure!(sent == n, "Input size changed");
+        self.reply(op)?;
         Ok(())
     }
 }
