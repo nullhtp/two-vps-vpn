@@ -19,12 +19,51 @@ impl Drop for Raw {
         let _ = terminal::disable_raw_mode();
     }
 }
-enum Observation {
+pub(super) enum Observation {
     Pending,
     Seen(u64),
     Removed,
+    Cancelled,
 }
-pub(super) fn wait(mut session: DeviceSession, public: &str, l: Language) -> Result<()> {
+
+impl Observation {
+    pub fn message(&self, l: Language) -> String {
+        match self {
+            Self::Pending | Self::Cancelled => l
+                .pick(
+                    "Connection not yet confirmed. Check again after connecting.",
+                    "Соединение пока не подтверждено. После подключения можно проверить ещё раз.",
+                )
+                .into(),
+            Self::Seen(stamp) => format!(
+                "{} · {}",
+                l.pick(
+                    "Device handshake recorded",
+                    "Обмен с устройством зарегистрирован"
+                ),
+                seen(*stamp, now(), l),
+            ),
+            Self::Removed => l
+                .pick(
+                    "Device changed or revoked. Refresh the server list.",
+                    "Устройство изменено или отозвано. Обновите список на сервере.",
+                )
+                .into(),
+        }
+    }
+}
+pub(super) fn wait(session: DeviceSession, public: &str, l: Language) -> Result<()> {
+    match observe(session, public, l) {
+        Ok(observation) => println!("{}", observation.message(l)),
+        Err(error) => eprintln!("{error:#}"),
+    }
+    Ok(())
+}
+pub(super) fn observe(
+    mut session: DeviceSession,
+    public: &str,
+    l: Language,
+) -> Result<Observation> {
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let _raw = if interactive {
         println!(
@@ -79,7 +118,7 @@ pub(super) fn wait(mut session: DeviceSession, public: &str, l: Language) -> Res
                             || key.code == KeyCode::Char('c')
                                 && key.modifiers.contains(KeyModifiers::CONTROL))
                     {
-                        return Ok(Observation::Pending);
+                        return Ok(Observation::Cancelled);
                     }
                 }
             }
@@ -89,36 +128,10 @@ pub(super) fn wait(mut session: DeviceSession, public: &str, l: Language) -> Res
         waiting
     });
     drop(_raw);
-    match outcome {
-        Ok(Observation::Pending) => println!(
-            "{}",
-            l.pick(
-                "Connection not yet confirmed. Check again after connecting.",
-                "Соединение пока не подтверждено. После подключения можно проверить ещё раз."
-            )
-        ),
-        Ok(Observation::Seen(stamp)) => println!(
-            "{} · {}",
-            l.pick(
-                "Device handshake recorded",
-                "Обмен с устройством зарегистрирован"
-            ),
-            seen(stamp, now(), l)
-        ),
-        Ok(Observation::Removed) => println!(
-            "{}",
-            l.pick(
-                "Device changed or revoked. Refresh the server list.",
-                "Устройство изменено или отозвано. Обновите список на сервере."
-            )
-        ),
-        Err(err) => eprintln!(
-            "{} · {err:#}",
-            l.pick(
-                "Could not check the device",
-                "Не удалось проверить устройство"
-            )
-        ),
-    }
-    Ok(())
+    outcome.map_err(|err| {
+        err.context(l.pick(
+            "Could not check the device",
+            "Не удалось проверить устройство",
+        ))
+    })
 }

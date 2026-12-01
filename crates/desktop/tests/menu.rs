@@ -83,3 +83,29 @@ fn first_run_offers_restore_and_keeps_server_a_when_b_has_a_bad_port() {
     assert_eq!(menu.matches("Сервер B · за рубежом").count(), 1);
     assert_eq!(errors.matches("Введите порт SSH от 1 до 65535").count(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn interactive_setup_correction_and_offline_sharing() {
+    terminal_scenario("terminal.py");
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_installation_and_device_management() {
+    terminal_scenario("online.py");
+}
+
+#[cfg(unix)]
+fn terminal_scenario(file: &str) {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(file);
+    let status = Command::new("python3")
+        .arg("-B")
+        .arg(script)
+        .arg(env!("CARGO_BIN_EXE_VPNAccess"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}

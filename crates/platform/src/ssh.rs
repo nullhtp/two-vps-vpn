@@ -158,6 +158,7 @@ impl Ssh {
         hosts.validate()?;
         match start(hosts, role, false, batch) {
             Ok(c) => Ok(c),
+            Err(error) if prompt_cancelled(&error) => Err(error),
             Err(direct) => start(hosts, role, true, batch).with_context(|| {
                 format!(
                     "SSH to {role} failed directly ({direct}) and through {}",
@@ -222,4 +223,14 @@ impl Ssh {
         self.reply(op)?;
         Ok(())
     }
+}
+/// An operator dismissed the credential reader. Trying the jump host would
+/// immediately reopen the same password prompt.
+pub fn prompt_cancelled(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::Interrupted | std::io::ErrorKind::UnexpectedEof
+        )
+    })
 }

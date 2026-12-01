@@ -9,10 +9,12 @@ use vpn_domain::{deployment::Device, hosts::hex_id, DeviceName, Group, Language}
 use vpn_platform::{sharing, store};
 
 /// Offline profiles may only have a hashed directory in an older backup.
+#[derive(Clone)]
 pub struct DeviceProfile {
     pub name: DeviceName,
     id: String,
     public: Option<String>,
+    cached_key: Option<String>,
 }
 impl DeviceProfile {
     pub fn online(name: DeviceName, public: String) -> Self {
@@ -20,7 +22,14 @@ impl DeviceProfile {
             id: name.key_id(),
             name,
             public: Some(public),
+            cached_key: None,
         }
+    }
+    pub fn storage_id(&self) -> &str {
+        &self.id
+    }
+    pub fn cached_key(&self) -> Option<&str> {
+        self.cached_key.as_deref()
     }
     pub fn public(&self) -> Option<&str> {
         self.public.as_deref()
@@ -28,6 +37,16 @@ impl DeviceProfile {
     fn file(&self, stack: &Stack, g: Group) -> Result<PathBuf> {
         if self.public.is_some() {
             return stack.local_profile(g, &self.name, self.public());
+        }
+        if let Some(expected) = &self.cached_key {
+            ensure!(
+                stack.saved_public_key(g, &self.id).as_ref() == Some(expected),
+                "{}",
+                stack.store.language().pick(
+                    "Device key changed. Refresh Devices.",
+                    "Ключ изменился. Обновите устройства."
+                )
+            );
         }
         let path = stack.area(g).join("guests").join(&self.id).join("VPN.conf");
         ensure!(path.is_file(), "The saved profile is no longer available");
@@ -90,6 +109,7 @@ impl Stack {
             };
             profiles.push(DeviceProfile {
                 name,
+                cached_key: self.saved_public_key(g, &id),
                 id,
                 public: None,
             });

@@ -93,6 +93,13 @@ impl Stack {
             "original"
         })
     }
+    pub(crate) fn saved_public_key(&self, group: Group, id: &str) -> Option<String> {
+        let path = self.area(group).join("keys").join(format!("{id}.json"));
+        store::load::<LocalKey>(&path)
+            .ok()
+            .flatten()
+            .map(|key| key.keys.public)
+    }
     fn keyfile(&self, g: Group, name: &DeviceName) -> PathBuf {
         self.area(g)
             .join("keys")

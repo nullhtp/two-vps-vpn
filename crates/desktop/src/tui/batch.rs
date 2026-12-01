@@ -1,5 +1,6 @@
 use super::{
-    input::{export_path, field},
+    controller as ui,
+    input::{export_path, field, options},
     profiles::{name, open_folder},
 };
 use crate::{issue_profiles, Args};
@@ -30,18 +31,25 @@ fn preview<'a>(label: &str, names: impl Iterator<Item = &'a str>) {
 }
 
 pub(super) fn run(stack: &Stack, g: Group, args: &Args, l: Language) -> Result<()> {
-    let mut prefix = name(
-        l,
+    let label = if ui::interactive() {
+        l.pick("Name prefix", "Начало имени")
+    } else {
         l.pick(
             "Name prefix (/back to cancel)",
             "Начало имени (/назад для отмены)",
-        ),
-    )?;
+        )
+    };
+    let mut prefix = name(l, label)?;
     let count = loop {
-        let raw = field(&format!(
+        let label = format!(
             "{} (1–{MAX_DEVICES})",
             l.pick("Number of devices", "Сколько устройств")
-        ))?;
+        );
+        let raw = if ui::interactive() {
+            ui::edit(l, &label, "")?
+        } else {
+            field(&label)?
+        };
         if let Some(n) = raw
             .parse::<usize>()
             .ok()
@@ -49,13 +57,15 @@ pub(super) fn run(stack: &Stack, g: Group, args: &Args, l: Language) -> Result<(
         {
             break n;
         }
-        eprintln!(
-            "{}",
-            l.pick(
-                "Enter a number in the displayed range.",
-                "Введите число в указанном диапазоне."
-            )
+        let error = l.pick(
+            "Enter a number in the displayed range.",
+            "Введите число в указанном диапазоне.",
         );
+        if ui::interactive() {
+            ui::notice(l, &label, error)?;
+        } else {
+            eprintln!("{error}");
+        }
     };
     let mut connection = stack.device_session(g)?;
     let devices = connection.devices()?;
@@ -82,6 +92,19 @@ pub(super) fn run(stack: &Stack, g: Group, args: &Args, l: Language) -> Result<(
                 fresh.iter().map(|p| p.name.as_str()),
             );
             if copies.is_empty() {
+                if ui::interactive() {
+                    let names = fresh
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui::menu(
+                        l,
+                        l.pick("New devices", "Новые устройства"),
+                        &names,
+                        &[l.pick("Continue", "Продолжить")],
+                    )?;
+                }
                 break fresh;
             }
         }
@@ -91,7 +114,38 @@ pub(super) fn run(stack: &Stack, g: Group, args: &Args, l: Language) -> Result<(
                 copies.iter().map(|d| d.name.as_str()),
             );
         }
-        let choice = if can_create {
+        let choice = if ui::interactive() && !copies.is_empty() {
+            let new = fresh
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let old = copies
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let info = format!(
+                "{}\n{new}\n{}\n{old}",
+                l.pick("New devices", "Новые устройства"),
+                l.pick("Existing profiles", "Сохранённые профили")
+            );
+            let primary = if can_create {
+                l.pick("Create new devices", "Создать устройства")
+            } else {
+                l.pick("Shorten prefix", "Укоротить начало имени")
+            };
+            (ui::menu(
+                l,
+                l.pick("Add a batch", "Добавить несколько"),
+                &info,
+                &[
+                    primary,
+                    l.pick("Save existing profiles", "Сохранить прежние профили"),
+                ],
+            )? + 1)
+                .to_string()
+        } else if can_create {
             field(l.pick("1 or Enter · Create the new devices   2 · Save the listed existing profiles   /back · Cancel",
                 "1 или Enter · Создать новые устройства   2 · Сохранить перечисленные прежние профили   /назад · Отмена"))?
         } else if copies.is_empty() {
@@ -128,7 +182,7 @@ pub(super) fn run(stack: &Stack, g: Group, args: &Args, l: Language) -> Result<(
     let mut dir = export_path(&stack.store, args, None, l)?;
     let mut completed = 0;
     loop {
-        match issue_profiles(
+        let message = match issue_profiles(
             stack,
             g,
             &mut profiles,
@@ -144,12 +198,23 @@ pub(super) fn run(stack: &Stack, g: Group, args: &Args, l: Language) -> Result<(
             Err(e) => {
                 session.take();
                 eprintln!("{e:#}");
+                format!("{e:#}")
             }
-        }
-        match field(l.pick(
-            "1 · Retry remaining devices   2 · Save all to another folder   Enter · Back",
-            "1 · Повторить оставшиеся   2 · Сохранить все в другую папку   Enter · Назад",
-        ))?
+        };
+        match options(
+            l,
+            l.pick("Batch interrupted", "Выдача прервана"),
+            &message,
+            &[
+                l.pick("Retry remaining devices", "Повторить оставшиеся"),
+                l.pick("Save to another folder", "Выбрать другую папку"),
+                l.pick("Back", "Назад"),
+            ],
+            l.pick(
+                "1 · Retry remaining devices   2 · Save all to another folder   Enter · Back",
+                "1 · Повторить оставшиеся   2 · Сохранить все в другую папку   Enter · Назад",
+            ),
+        )?
         .as_str()
         {
             "1" => {}

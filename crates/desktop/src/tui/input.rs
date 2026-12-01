@@ -1,3 +1,4 @@
+use super::controller;
 use crate::{ask, Args};
 use anyhow::{Context, Result};
 use std::{
@@ -50,7 +51,6 @@ pub(super) fn browse(start: &Path, pick_file: bool, l: Language) -> Result<PathB
         .context("Missing starting directory")?
         .to_owned();
     loop {
-        println!("\n{}", dir.display());
         let mut entries = Vec::new();
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
@@ -62,6 +62,40 @@ pub(super) fn browse(start: &Path, pick_file: bool, l: Language) -> Result<PathB
             }
         }
         entries.sort();
+        if controller::interactive() {
+            let mut labels = vec![l.pick("Parent folder", "Родительская папка").to_owned()];
+            if !pick_file {
+                labels.insert(0, l.pick("Use this folder", "Выбрать эту папку").into());
+            }
+            let offset = labels.len();
+            labels.extend(entries.iter().map(|(file, name)| {
+                format!("{}{}", name.to_string_lossy(), if *file { "" } else { "/" })
+            }));
+            let index = controller::select(
+                l,
+                l.pick("Browse", "Обзор"),
+                &dir.display().to_string(),
+                &labels,
+                0,
+                None,
+            )?;
+            if !pick_file && index == 0 {
+                return Ok(dir);
+            }
+            if index < offset {
+                if let Some(parent) = dir.parent() {
+                    dir = parent.to_owned();
+                }
+            } else {
+                let (file, name) = &entries[index - offset];
+                dir.push(name);
+                if *file {
+                    return Ok(dir);
+                }
+            }
+            continue;
+        }
+        println!("\n{}", dir.display());
         for (i, (file, name)) in entries.iter().enumerate() {
             println!(
                 "{}  {}{}",
@@ -115,6 +149,10 @@ pub(super) fn export_path(
         None => store.export_folder()?,
     };
     folder = std::path::absolute(folder)?;
+    if controller::interactive() {
+        let default = name.map(|n| folder.join(n)).unwrap_or(folder);
+        return destination(default, name, l);
+    }
     loop {
         let default = name
             .map(|n| folder.join(n))
@@ -153,4 +191,93 @@ pub(super) fn export_path(
         }
         return Ok(dest);
     }
+}
+
+pub(super) fn destination(
+    mut target: PathBuf,
+    filename: Option<&str>,
+    l: Language,
+) -> Result<PathBuf> {
+    let save = l.pick("Save", "Сохранить");
+    let title = l.pick("Destination", "Куда сохранить");
+    let actions = [
+        save,
+        l.pick("Browse folders", "Выбрать папку"),
+        l.pick("Edit path", "Изменить путь"),
+    ];
+    let mut focus = 0;
+    loop {
+        focus = controller::select(
+            l,
+            title,
+            &target.display().to_string(),
+            &actions,
+            focus,
+            None,
+        )?;
+        let result = match focus {
+            0 => {
+                if let Some(name) = filename {
+                    if target.is_dir() {
+                        target.push(name);
+                    }
+                    if target.extension().is_none() {
+                        if let Some(extension) = Path::new(name).extension() {
+                            target.set_extension(extension);
+                        }
+                    }
+                } else if target.is_file() {
+                    controller::notice(l, title, l.pick("Choose a directory", "Укажите папку"))?;
+                    continue;
+                }
+                return Ok(target);
+            }
+            1 => {
+                let start = if filename.is_some() && !target.is_dir() {
+                    target.parent().unwrap_or(&target)
+                } else {
+                    &target
+                };
+                browse(start, false, l).map(|p| {
+                    if let Some(name) = filename {
+                        let suggested = if target.is_dir() {
+                            std::ffi::OsStr::new(name)
+                        } else {
+                            target
+                                .file_name()
+                                .unwrap_or_else(|| std::ffi::OsStr::new(name))
+                        };
+                        p.join(suggested)
+                    } else {
+                        p
+                    }
+                })
+            }
+            _ => controller::edit(l, title, &target.to_string_lossy()).and_then(|v| {
+                anyhow::ensure!(!v.is_empty(), "{}", l.pick("Enter a path", "Введите путь"));
+                path(&v)
+            }),
+        };
+        match result {
+            Ok(p) => {
+                target = p;
+                focus = 0;
+            }
+            Err(e) if e.is::<Back>() => {}
+            Err(e) => controller::notice(l, title, &format!("{e:#}"))?,
+        }
+    }
+}
+
+pub(super) fn options(
+    l: Language,
+    title: &str,
+    body: &str,
+    labels: &[&str],
+    prompt: &str,
+) -> Result<String> {
+    if controller::interactive() {
+        return controller::menu(l, title, body, labels).map(|i| (i + 1).to_string());
+    }
+    field(prompt)
 }

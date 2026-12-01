@@ -15,15 +15,26 @@ use vpn_domain::{DeviceName, Group, Language};
 use vpn_platform::{desktop, sharing};
 
 pub(super) fn name(l: Language, label: &str) -> Result<DeviceName> {
+    let mut previous = String::new();
     loop {
-        let raw = field(label)?;
+        let raw = if super::controller::interactive() {
+            super::controller::edit(l, label, &previous)?
+        } else {
+            field(label)?
+        };
         if let Ok(n) = DeviceName::parse(&raw) {
             if n.folded() != "owner" {
                 return Ok(n);
             }
         }
-        eprintln!("{}", l.pick("Use 1–48 letters, digits, spaces, - or _. Start and end with a letter or digit. Owner is reserved.",
-            "Введите 1–48 букв, цифр, пробелов, дефисов или подчёркиваний. По краям нужна буква или цифра. Имя Owner занято."));
+        let message = l.pick("Use 1–48 letters, digits, spaces, - or _. Start and end with a letter or digit. Owner is reserved.",
+            "Введите 1–48 букв, цифр, пробелов, дефисов или подчёркиваний. По краям нужна буква или цифра. Имя Owner занято.");
+        if super::controller::interactive() {
+            super::controller::notice(l, label, message)?;
+            previous = raw;
+        } else {
+            eprintln!("{message}");
+        }
     }
 }
 pub(super) fn now() -> u64 {
@@ -54,6 +65,22 @@ pub(super) fn seen(stamp: u64, now: u64, l: Language) -> String {
     )
 }
 pub(super) fn open_folder(dir: &Path, l: Language) -> Result<()> {
+    if super::controller::interactive() {
+        let actions = [
+            l.pick("Open folder", "Открыть папку"),
+            l.pick("Back", "Назад"),
+        ];
+        if super::controller::menu(
+            l,
+            l.pick("Saved", "Сохранено"),
+            &dir.display().to_string(),
+            &actions,
+        )? == 0
+        {
+            desktop::open(dir)?;
+        }
+        return Ok(());
+    }
     println!("{} {}", l.pick("Folder", "Папка"), dir.display());
     if field(l.pick(
         "1 · Open folder   Enter · Back",

@@ -44,6 +44,16 @@ pub(crate) fn show(
     l: Language,
     mut headline: impl Write,
 ) -> Result<()> {
+    write_route(stack, g, name, l, &mut headline, &mut std::io::stdout())
+}
+pub(crate) fn write_route(
+    stack: &Stack,
+    g: Group,
+    name: &str,
+    l: Language,
+    mut headline: impl Write,
+    mut details: impl Write,
+) -> Result<()> {
     let target = destination(name)?;
     let rows: Value = stack.query(g, |pair| Request::Route {
         pair,
@@ -56,7 +66,7 @@ pub(crate) fn show(
             .exit
             .map(|role| route_path_in(g, role, l))
             .unwrap_or(l.pick("Exit unknown", "Выход не определён"));
-        println!("{}  {route}", row.ip);
+        writeln!(details, "{}  {route}", row.ip)?;
     }
     Ok(())
 }

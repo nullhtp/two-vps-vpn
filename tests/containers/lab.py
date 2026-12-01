@@ -140,10 +140,17 @@ class Lab:
 
     def check_handoff(self):
         """Drive the real terminal and connect a fresh client while the controller waits."""
+        # The lab has no graphical browser. The UI still generates its real QR page.
+        launcher = self.tmp / "browser-bin"
+        launcher.mkdir(exist_ok=True)
+        opener = launcher / "xdg-open"
+        opener.write_text('#!/bin/sh\ntest -f "$1"\n')
+        opener.chmod(0o700)
         pid, terminal = pty.fork()
         if pid == 0:
             termios.tcsetwinsize(0, (21, 55))
-            os.execv(self.desktop, list(map(str, self.command("access"))))
+            os.environ["PATH"] = str(launcher) + os.pathsep + os.environ["PATH"]
+            os.execv(self.desktop, list(map(str, self.command("access", "--output-dir", self.tmp))))
         pending = b""
 
         def expect(label, seconds=25):
@@ -163,31 +170,38 @@ class Lab:
         def press(keys):
             os.write(terminal, keys.encode())
 
+        def screen(word):
+            # Ratatui may position the cursor between words when drawing only
+            # changed cells. Wait for a new alternate screen and one whole word.
+            expect("\x1b[?1049h")
+            expect(word)
+
         try:
-            expect("AmneziaVPN")  # The selected action's help fits a 55-column terminal.
+            up, down, end = "\x1b[A", "\x1b[B", "\x1b[F"
+            screen("Devices")
+            press("\t\r")
+            screen("name")
+            press("Nearby phone\r")
+            screen("QR")
+            press(down + "\r")
+            screen("Destination")
             press("\r")
-            expect("Device name")
-            press("Nearby phone\n")
-            expect("Enter · Back")
-            press("2\n")
-            expect("Save as")
-            profile = self.tmp / "nearby.conf"
-            press(str(profile) + "\n")
-            expect("Open folder")
-            press("\n")
-            expect("Enter or Esc")
+            screen("folder")
+            profile = self.tmp / "Nearby phone.conf"
+            assert profile.is_file()
+            # Back from the export goes straight to the card for a delayed recipient.
             press("\x1b")
-            expect("Connection not yet confirmed", 5)
-            expect("Enter · Back")
-            press("3\n")
+            screen("QR")
+            press(up + "\r")
             expect("Enter or Esc")
             self.awg(profile)
             self.https("AmneziaWG", "world")
-            expect("Device handshake recorded", 32)
-            expect("Enter · Back")
-            press("\n")
-            expect("AmneziaVPN")
-            press("q")
+            screen("recorded")
+            press("\x1b")
+            screen("QR")
+            press("\x1b")
+            screen("Devices")
+            press("\t" + end + "\r")
             until = time.monotonic() + 6
             while time.monotonic() < until:
                 done, status = os.waitpid(pid, os.WNOHANG)

@@ -170,6 +170,18 @@ fn backup_action(
     l: Language,
     config: Option<&Path>,
 ) -> Result<()> {
+    backup_with_picker(store, path, export, l, config, |pairs| {
+        choose_archived_pair(l, pairs)
+    })
+}
+fn backup_with_picker(
+    store: &Store,
+    path: &Path,
+    export: bool,
+    l: Language,
+    config: Option<&Path>,
+    choose: impl FnOnce(&[(String, Deployment)]) -> Result<String>,
+) -> Result<()> {
     let path = std::path::absolute(store::expand(path))?;
     if !export {
         backup::check_archive(&path, l)?;
@@ -184,33 +196,7 @@ fn backup_action(
         );
         backup::export(store, &path, &pass, None)?
     } else {
-        backup::restore_with(store, &path, &pass, config, |pairs| {
-            println!(
-                "{}",
-                l.pick(
-                    "Choose the active pair from this older backup",
-                    "Выберите активную пару из этой старой копии"
-                )
-            );
-            for (i, (id, p)) in pairs.iter().enumerate() {
-                println!("{} · A {} · B {} · {}", i + 1, p.a.v4, p.b.v4, id);
-            }
-            loop {
-                let text = ask(l.pick(
-                    "Pair number (Enter to cancel)",
-                    "Номер пары (Enter для отмены)",
-                ))?;
-                ensure!(!text.is_empty(), "{}", l.pick("Cancelled", "Отменено"));
-                if let Some((id, _)) = text
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| n.checked_sub(1))
-                    .and_then(|n| pairs.get(n))
-                {
-                    return Ok(id.clone());
-                }
-            }
-        })?
+        backup::restore_with(store, &path, &pass, config, choose)?
     };
     println!("{} {n}", l.pick("Files processed", "Обработано файлов"));
     if let Some(dir) = path.parent() {
@@ -225,6 +211,33 @@ fn backup_action(
         }
     }
     Ok(())
+}
+fn choose_archived_pair(l: Language, pairs: &[(String, Deployment)]) -> Result<String> {
+    println!(
+        "{}",
+        l.pick(
+            "Choose the active pair from this older backup",
+            "Выберите активную пару из этой старой копии"
+        )
+    );
+    for (i, (id, p)) in pairs.iter().enumerate() {
+        println!("{} · A {} · B {} · {}", i + 1, p.a.v4, p.b.v4, id);
+    }
+    loop {
+        let text = ask(l.pick(
+            "Pair number (Enter to cancel)",
+            "Номер пары (Enter для отмены)",
+        ))?;
+        ensure!(!text.is_empty(), "{}", l.pick("Cancelled", "Отменено"));
+        if let Some((id, _)) = text
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| pairs.get(n))
+        {
+            return Ok(id.clone());
+        }
+    }
 }
 fn issue_profiles(
     stack: &Stack,
