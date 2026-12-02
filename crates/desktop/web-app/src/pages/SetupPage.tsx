@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Loader2 } from "lucide-react";
+import { BookOpen, Check, Loader2 } from "lucide-react";
 import { useLocation } from "wouter";
 import { FriendlyErrorAlert } from "@/components/FriendlyErrorAlert";
+import { VpsGuideModal } from "@/components/VpsGuideModal";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardFooter } from "@/components/ui/Card";
@@ -96,6 +97,7 @@ export function SetupPage() {
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [uploadText, setUploadText] = useState("");
   const [doneInfo, setDoneInfo] = useState<InstallDoneInfo | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
   const activeOpIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -566,12 +568,23 @@ export function SetupPage() {
     <section className="mx-auto max-w-2xl px-4 py-8 animate-view-enter">
       <Card className={cn(flash && "ring-2 ring-primary/40 transition-shadow")}>
         <CardContent className="flex flex-col gap-5">
-          <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-primary mb-1">
-              {stepCaptionMap.form}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-primary mb-1">
+                {stepCaptionMap.form}
+              </div>
+              <h1 className="text-xl font-semibold tracking-tight m-0">{tr("setup_title")}</h1>
+              <p className="text-sm text-muted-foreground mt-1 m-0">{tr("setup_sub")}</p>
             </div>
-            <h1 className="text-xl font-semibold tracking-tight m-0">{tr("setup_title")}</h1>
-            <p className="text-sm text-muted-foreground mt-1 m-0">{tr("setup_sub")}</p>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
+              onClick={() => setGuideOpen(true)}
+            >
+              <BookOpen className="h-4 w-4 text-primary" />
+              <span>{tr("setup_guide_btn")}</span>
+            </Button>
           </div>
 
           <FriendlyErrorAlert error={error} />
@@ -617,6 +630,7 @@ export function SetupPage() {
           </CardFooter>
         </CardContent>
       </Card>
+      <VpsGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
     </section>
   );
 }

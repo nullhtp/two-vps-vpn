@@ -1,5 +1,7 @@
-import { ArrowRight, ArchiveRestore } from "lucide-react";
+import { useState } from "react";
+import { ArrowRight, ArchiveRestore, BookOpen } from "lucide-react";
 import { useLocation } from "wouter";
+import { VpsGuideModal } from "@/components/VpsGuideModal";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent } from "@/components/ui/Card";
 import { Disclosure } from "@/components/ui/Disclosure";
@@ -8,6 +10,7 @@ import { useApp } from "@/context/AppContext";
 export function WelcomePage() {
   const { tr, trList } = useApp();
   const [, setLocation] = useLocation();
+  const [guideOpen, setGuideOpen] = useState(false);
   const items = trList("checklist_items");
 
   return (
@@ -47,6 +50,10 @@ export function WelcomePage() {
               <ArchiveRestore className="h-4 w-4" />
               <span>{tr("welcome_restore_btn")}</span>
             </Button>
+            <Button variant="ghost" onClick={() => setGuideOpen(true)}>
+              <BookOpen className="h-4 w-4" />
+              <span>{tr("welcome_guide_btn")}</span>
+            </Button>
           </div>
 
           <Disclosure summary={tr("checklist_title")}>
@@ -60,6 +67,7 @@ export function WelcomePage() {
           </Disclosure>
         </CardContent>
       </Card>
+      <VpsGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
     </section>
   );
 }

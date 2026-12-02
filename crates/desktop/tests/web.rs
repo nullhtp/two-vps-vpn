@@ -723,4 +723,79 @@ fn embedded_frontend_assets_are_offline_bilingual_and_csp_clean() {
     }
     assert!(app_js.contains("Intl.RelativeTimeFormat") && app_js.contains("Intl.DateTimeFormat"));
     assert!(app_js.contains("Настроить мой VPN") && app_js.contains("Set up my VPN"));
+    assert!(
+        app_js.contains("Как зарегистрировать два VPS")
+            && app_js.contains("How to register two VPS servers")
+            && app_js.contains("/guide/step-1-order.webp")
+    );
+}
+
+#[test]
+fn guide_images_require_auth_and_serve_embedded_webp_with_csp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().join("state"));
+    let stack = Stack {
+        store,
+        hosts: Hosts::default(),
+        batch: false,
+    };
+    let port = 43214;
+    let app = Arc::new(WebApp::new(&stack, port, WebConfig::default()).unwrap());
+
+    // Unauthenticated and bad Host requests are rejected with 403.
+    assert_eq!(
+        call(&app, req("GET", "/guide/step-1-order.webp", port)).status,
+        403
+    );
+    let mut bad_host = authed(&app, "GET", "/guide/step-1-order.webp", port, None);
+    bad_host
+        .headers
+        .insert("host".into(), "evil.example.com".into());
+    assert_eq!(call(&app, bad_host).status, 403);
+
+    // Authenticated requests for all 5 bundled guide WebP images succeed with image/webp + CSP.
+    for filename in [
+        "step-1-order.webp",
+        "step-2-datacenter.webp",
+        "step-3-tariff.webp",
+        "step-4-os-network.webp",
+        "step-5-email.webp",
+    ] {
+        let resp = call(
+            &app,
+            authed(&app, "GET", &format!("/guide/{filename}"), port, None),
+        );
+        assert_eq!(resp.status, 200, "failed guide image {filename}");
+        assert!(
+            resp.body.len() >= 12 && &resp.body[..4] == b"RIFF" && &resp.body[8..12] == b"WEBP",
+            "{filename} is not a valid WebP payload"
+        );
+        let content_type = resp
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        assert_eq!(content_type, "image/webp");
+        let csp = resp
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-security-policy"))
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        assert!(csp.contains("default-src 'self'"));
+    }
+
+    // Unknown and traversal paths return 404 when authenticated.
+    for missing in [
+        "/guide/nonexistent.webp",
+        "/guide/noext",
+        "/guide/../index.html",
+    ] {
+        assert_eq!(
+            call(&app, authed(&app, "GET", missing, port, None)).status,
+            404,
+            "expected 404 for {missing}"
+        );
+    }
 }

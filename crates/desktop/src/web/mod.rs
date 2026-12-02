@@ -250,6 +250,19 @@ impl WebApp {
             ("GET", "/favicon.ico") => {
                 HandlerOutput::Response(HttpResponse::text(204, "text/plain; charset=utf-8", ""))
             }
+            ("GET", path) if path.starts_with("/guide/") => {
+                let name = path.trim_start_matches("/guide/");
+                match assets::guide_image(name) {
+                    Some(bytes) => HandlerOutput::Response(
+                        HttpResponse::new(200, "OK", "image/webp", bytes.to_vec())
+                            .with_header("Content-Security-Policy", CSP_HEADER),
+                    ),
+                    None => HandlerOutput::Response(HttpResponse::json(
+                        404,
+                        &serde_json::json!({"error": "Not found"}),
+                    )),
+                }
+            }
             ("GET", path) if !path.starts_with("/api/") && !path.contains('.') => {
                 HandlerOutput::Response(
                     HttpResponse::text(200, "text/html; charset=utf-8", assets::INDEX_HTML)
