@@ -5,21 +5,20 @@ the builder. The small Docker context contains only four native executables.
 """
 
 import argparse
-import hashlib
+import gzip
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
-import tomllib
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSIONS = json.loads((ROOT / "containers/versions.json").read_text())
-with (ROOT / "Cargo.toml").open("rb") as manifest:
-    VERSION = tomllib.load(manifest)["workspace"]["package"]["version"]
+sys.path.insert(0, str(ROOT / "packaging"))
+from archive_output import sha256, staged_archive
 
 
 def fetch(folder, url, digest):
@@ -40,7 +39,7 @@ def fetch(folder, url, digest):
         ],
         check=True,
     )
-    if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+    if sha256(target) != digest:
         raise ValueError("Upstream checksum mismatch for " + target.name)
     return target
 
@@ -55,53 +54,87 @@ def member(archive, name, target):
     target.chmod(0o755)
 
 
+def build_node(destination):
+    build = subprocess.run(
+        [
+            "cargo", "build", "--locked", "--release",
+            "--target", "x86_64-unknown-linux-musl", "-p", "vpn-node",
+            "--bin", "vpn-node", "--message-format=json-render-diagnostics",
+        ],
+        cwd=ROOT,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    for line in build.stdout.splitlines():
+        event = json.loads(line)
+        if (
+            event["reason"] == "compiler-artifact"
+            and event["target"]["name"] == "vpn-node"
+            and event["executable"]
+        ):
+            shutil.copy2(event["executable"], destination)
+            return
+    raise RuntimeError("Cargo did not report the vpn-node executable")
+
+
+def save_image(image, target):
+    with (
+        staged_archive(target) as archive,
+        subprocess.Popen(
+            ["docker", "image", "save", "--platform", "linux/amd64", image],
+            stdout=subprocess.PIPE,
+        ) as child,
+        child.stdout as stream,
+        archive.open("wb") as file,
+        gzip.GzipFile(filename="", fileobj=file, mode="wb", compresslevel=4, mtime=0) as compressed,
+    ):
+        archive.chmod(0o600)
+        shutil.copyfileobj(stream, compressed)
+        if child.wait():
+            raise RuntimeError("docker image save failed")
+    print(target.with_name(target.name + ".sha256").read_text(encoding="utf-8"), end="")
+
+
+def workspace_version():
+    import tomllib
+
+    with (ROOT / "Cargo.toml").open("rb") as manifest:
+        return tomllib.load(manifest)["workspace"]["package"]["version"]
+
+
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output",
         type=Path,
         help="also save a compressed OCI-compatible Docker archive",
     )
     args = parser.parse_args()
+    image = "vpn-access-node:" + workspace_version()
+    versions = json.loads((ROOT / "containers/versions.json").read_text())
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         ctx = work / "context"
         binaries = ctx / "bin"
         binaries.mkdir(parents=True)
-        target = "x86_64-unknown-linux-musl"
-        subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--locked",
-                "--release",
-                "--target",
-                target,
-                "-p",
-                "vpn-node",
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-        shutil.copy2(
-            ROOT / "target" / target / "release/vpn-node", binaries / "vpn-node"
-        )
+        build_node(binaries / "vpn-node")
         name = "Xray-linux-64.zip"
         archive = fetch(
             work,
-            f"https://github.com/XTLS/Xray-core/releases/download/{VERSIONS['xray']['version']}/{name}",
-            VERSIONS["xray"]["linux_amd64_sha256"],
+            f"https://github.com/XTLS/Xray-core/releases/download/{versions['xray']['version']}/{name}",
+            versions["xray"]["linux_amd64_sha256"],
         )
         member(archive, "xray", binaries / "xray")
-        tools = VERSIONS["awg_tools"]
+        tools = versions["awg_tools"]
         member(
             fetch(work, tools["url"], tools["sha256"]),
             "ubuntu-22.04-amneziawg-tools/awg",
             binaries / "awg",
         )
-        sdk = VERSIONS["go"]["version"] + ".linux-amd64.tar.gz"
+        sdk = versions["go"]["version"] + ".linux-amd64.tar.gz"
         with tarfile.open(
-            fetch(work, "https://go.dev/dl/" + sdk, VERSIONS["go"]["linux_amd64_sha256"])
+            fetch(work, "https://go.dev/dl/" + sdk, versions["go"]["linux_amd64_sha256"])
         ) as archive:
             archive.extractall(work, filter="data")
         subprocess.run(
@@ -127,7 +160,6 @@ def main():
             },
             check=True,
         )
-        image = "vpn-access-node:" + VERSION
         subprocess.run(
             [
                 "docker",
@@ -144,45 +176,7 @@ def main():
             check=True,
         )
         if args.output:
-            import gzip
-
-            with tempfile.NamedTemporaryFile(
-                dir=args.output.parent, delete=False
-            ) as part:
-                name = Path(part.name)
-                try:
-                    with (
-                        subprocess.Popen(
-                            [
-                                "docker",
-                                "image",
-                                "save",
-                                "--platform",
-                                "linux/amd64",
-                                image,
-                            ],
-                            stdout=subprocess.PIPE,
-                        ) as child,
-                        gzip.GzipFile(
-                            fileobj=part, mode="wb", compresslevel=4, mtime=0
-                        ) as out,
-                    ):
-                        shutil.copyfileobj(child.stdout, out)
-                        if child.wait():
-                            raise RuntimeError("docker image save failed")
-                    part.flush()
-                    os.replace(name, args.output)
-                finally:
-                    name.unlink(missing_ok=True)
-            with args.output.open("rb") as archive:
-                checksum = (
-                    hashlib.file_digest(archive, "sha256").hexdigest()
-                    + "  "
-                    + args.output.name
-                    + "\n"
-                )
-            Path(str(args.output) + ".sha256").write_text(checksum)
-            print(checksum, end="")
+            save_image(image, args.output)
 
 
 if __name__ == "__main__":
