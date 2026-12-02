@@ -48,6 +48,29 @@
 
 ## Из исходников
 
-- Нужны Cargo, Rust 1.94+ и OpenSSH. Запустите `./vpn` из корня проекта. Для настройки VPS укажите путь к серверному образу командой `./vpn access --image /путь/VPN-Node-linux-x64.tar.gz`. Рядом нужен одноимённый файл `.sha256` из сборки.
-- `cargo test --locked --workspace` проверяет Rust-код. В Linux x86‑64 команда `python3 containers/build_image.py --output VPN-Node-linux-x64.tar.gz` собирает образ сервера. Нужны Python 3.12+, Docker, цель Rust `x86_64-unknown-linux-musl`, musl-tools и curl.
-- В CI клиент подключается к двум одноразовым VPS по SSH. Проверяются оба протокола, IPv4/IPv6-выходы, выдача и отзыв профилей и откат. [Команды стенда](../.github/workflows/rust-containers.yml)
+Для запуска нужны Rust 1.94+ с Cargo и клиент OpenSSH. Из корня репозитория запустите `./vpn` на macOS или Linux, в Windows — `VPN Access.cmd`. Для установки на VPS укажите образ той же версии, например `./vpn web --image /путь/VPN-Node-linux-x64.tar.gz`. Положите рядом файл `VPN-Node-linux-x64.tar.gz.sha256`. Терминальный интерфейс открывается командой `./vpn --tui`. [Первый экран в терминале](images/home-ru.png)
+
+### Проверки перед коммитом
+
+Из корня репозитория запустите форматирование в режиме проверки, Clippy, тесты Rust и тесты упаковки для шести платформ. В CI используются Rust 1.94.1 и Python 3.12.
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+python3 -B -m unittest discover -s tests -p "test_*.py"
+```
+
+### Изменения веб-интерфейса
+
+Исходники React и TypeScript находятся в `crates/desktop/web-app`. Cargo встраивает в приложение готовые файлы из соседнего каталога `crates/desktop/web`. После правок интерфейса пересоберите их с Node.js 22+ и npm. Сохраните изменения исходников и результата сборки в одном коммите.
+
+```sh
+cd crates/desktop/web-app
+npm ci
+npm run build
+```
+
+### Серверный образ
+
+В Linux x86‑64 установите Python 3.12+, Docker, цель Rust `x86_64-unknown-linux-musl`, musl-tools и curl. Из корня репозитория запустите `python3 containers/build_image.py --output VPN-Node-linux-x64.tar.gz`. Скрипт создаёт образ и файл контрольной суммы. Стенд CI запускает два временных сервера в Docker и проверяет оба протокола, выходы по IPv4 и IPv6, выдачу и отзыв профилей и откат. [Команды стенда](../.github/workflows/rust-containers.yml)

@@ -48,6 +48,29 @@ In each stack, `gateway` runs the Rust agent, AmneziaWG and routing, `xray` serv
 
 ## From source
 
-- Install Cargo, Rust 1.94+ and OpenSSH. Run `./vpn` from the repository root. For VPS installation, pass the server image with `./vpn access --image /path/to/VPN-Node-linux-x64.tar.gz`. Put the matching `.sha256` file from the build next to it.
-- Run `cargo test --locked --workspace` to test the Rust workspace. On x86‑64 Linux, build the server image with `python3 containers/build_image.py --output VPN-Node-linux-x64.tar.gz`. This requires Python 3.12+, Docker, the `x86_64-unknown-linux-musl` Rust target, musl-tools and curl.
-- CI connects to two disposable VPSs over SSH and tests both protocols, IPv4 and IPv6 exits, profile issuance and revocation, and rollback. [Lab commands](../.github/workflows/rust-containers.yml)
+Install Rust 1.94+ with Cargo and the OpenSSH client. From the repository root, run `./vpn` on macOS or Linux, or `VPN Access.cmd` on Windows. To install on the VPSs, pass the matching server image with `./vpn web --image /path/to/VPN-Node-linux-x64.tar.gz`. Keep `VPN-Node-linux-x64.tar.gz.sha256` beside it. Run `./vpn --tui` for the terminal interface. [Terminal welcome screen](images/home-en.png)
+
+### Checks before committing
+
+Run the formatter check, Clippy, the Rust tests and the packaging tests for all six platforms from the repository root. CI uses Rust 1.94.1 and Python 3.12.
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+python3 -B -m unittest discover -s tests -p "test_*.py"
+```
+
+### Web UI changes
+
+The React and TypeScript sources are in `crates/desktop/web-app`. Cargo embeds the built files from the adjacent `crates/desktop/web` directory. After editing the UI, rebuild it with Node.js 22+ and npm. Commit the updated sources and generated files together.
+
+```sh
+cd crates/desktop/web-app
+npm ci
+npm run build
+```
+
+### Server image
+
+On x86‑64 Linux, install Python 3.12+, Docker, the `x86_64-unknown-linux-musl` Rust target, musl-tools and curl. From the repository root, run `python3 containers/build_image.py --output VPN-Node-linux-x64.tar.gz` to create the image and its checksum file. The CI lab starts two disposable servers in Docker and tests both protocols, IPv4 and IPv6 exits, profile issuance and revocation, and rollback. [Lab commands](../.github/workflows/rust-containers.yml)
