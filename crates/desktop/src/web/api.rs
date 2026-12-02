@@ -1,8 +1,9 @@
+mod controls;
 use super::{
     friendly::map_error,
     http::{HttpRequest, HttpResponse},
     ops::{run_handshake_poll, OpEvent, WebPrompt},
-    TunnelSnapshot, WebApp,
+    PendingPreflight, TunnelSnapshot, WebApp,
 };
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -61,6 +62,10 @@ pub struct StateResponse<'a> {
     pub tunnel: Option<TunnelSnapshot>,
     pub owner_available: bool,
     pub app_key_enrolled: bool,
+    pub versions: Value,
+    pub group_counts: Value,
+    pub dns: String,
+    pub default_sni: String,
 }
 
 #[derive(Serialize)]
@@ -127,6 +132,8 @@ struct ServerCardInput {
 
 #[derive(Deserialize)]
 struct SetupRequestBody {
+    #[serde(default)]
+    sni: Option<String>,
     a: ServerCardInput,
     b: ServerCardInput,
     #[serde(default)]
@@ -209,9 +216,22 @@ fn validate_endpoint(
 fn build_hosts(
     body: &SetupRequestBody,
     base: &Hosts,
+    sni: &str,
     l: Language,
 ) -> Result<Hosts, Vec<FieldError>> {
     let mut errs = Vec::new();
+    if !vpn_domain::deployment::valid_server_name(sni) {
+        errs.push(FieldError {
+            server: "A",
+            field: "sni",
+            message: l
+                .pick(
+                    "Enter a domain such as www.wikipedia.org",
+                    "Введите домен, например www.wikipedia.org",
+                )
+                .into(),
+        });
+    }
     let a = match validate_endpoint(&body.a, Role::A, l) {
         Ok(v) => Some(v),
         Err(e) => {
@@ -282,6 +302,10 @@ pub struct DeviceDto {
     pub local_available: bool,
     pub gateway_known: bool,
     pub seen: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_bytes: Option<u64>,
     pub public: Option<String>,
     pub duplicate_source: Option<&'static str>,
 }
@@ -289,7 +313,19 @@ pub struct DeviceDto {
 fn gateway_device_id(remote: &Device) -> String {
     match DeviceName::parse(&remote.name) {
         Ok(name) => name.key_id(),
-        Err(_) => format!("gw-{}", &digest(&remote.public)[..24]),
+        Err(_) => gateway_key_id(&remote.public),
+    }
+}
+
+fn gateway_key_id(public: &str) -> String {
+    format!("gw-{}", &digest(public)[..24])
+}
+
+fn gateway_matches_id(remote: &Device, id: &str) -> bool {
+    if id.starts_with("gw-") {
+        gateway_key_id(&remote.public) == id
+    } else {
+        gateway_device_id(remote) == id
     }
 }
 
@@ -325,6 +361,8 @@ fn build_device_list(
                 local_available: owner_local,
                 gateway_known: owner_remote.is_some(),
                 seen: owner_remote.map(|d| d.seen),
+                rx_bytes: owner_remote.and_then(|d| d.rx_bytes),
+                tx_bytes: owner_remote.and_then(|d| d.tx_bytes),
                 public: owner_remote.map(|d| d.public.clone()),
                 duplicate_source: None,
             });
@@ -350,6 +388,8 @@ fn build_device_list(
                 local_available: true,
                 gateway_known: remote.is_some(),
                 seen: remote.map(|d| d.seen),
+                rx_bytes: remote.and_then(|d| d.rx_bytes),
+                tx_bytes: remote.and_then(|d| d.tx_bytes),
                 public: remote
                     .map(|d| d.public.clone())
                     .or_else(|| local.cached_key().map(ToOwned::to_owned)),
@@ -360,13 +400,19 @@ fn build_device_list(
             if d.owner || matched_remote.contains(&i) {
                 continue;
             }
+            let mut id = gateway_device_id(d);
+            if saved.iter().any(|local| local.storage_id() == id) {
+                id = gateway_key_id(&d.public);
+            }
             rows.push(DeviceDto {
-                id: gateway_device_id(d),
+                id,
                 name: d.name.clone(),
                 owner: false,
                 local_available: false,
                 gateway_known: true,
                 seen: Some(d.seen),
+                rx_bytes: d.rx_bytes,
+                tx_bytes: d.tx_bytes,
                 public: Some(d.public.clone()),
                 duplicate_source: None,
             });
@@ -399,6 +445,8 @@ fn build_device_list(
                 local_available: true,
                 gateway_known: false,
                 seen: None,
+                rx_bytes: None,
+                tx_bytes: None,
                 public: None,
                 duplicate_source: None,
             });
@@ -411,6 +459,8 @@ fn build_device_list(
                 local_available: true,
                 gateway_known: false,
                 seen: None,
+                rx_bytes: None,
+                tx_bytes: None,
                 public: local.cached_key().map(ToOwned::to_owned),
                 duplicate_source: None,
             });
@@ -619,6 +669,13 @@ pub fn handle_api(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
 
     match (method, path) {
         ("GET", "/api/state") => state_response(app),
+        ("GET", "/api/owner/qr") => controls::owner_qr(app),
+        ("GET", "/api/devices/next-start") => controls::next_start(app, &req),
+        ("POST", "/api/devices/batch-zip") => controls::batch_zip(app, &req),
+        ("POST", "/api/sync") => controls::start_sync(app, &req),
+        ("GET" | "POST", "/api/alerts") => controls::alerts(app, &req),
+        ("POST", "/api/servers/update" | "/api/servers/rollback") => controls::servers(app, &req),
+        ("GET" | "POST", "/api/settings/dns") => controls::dns(app, &req),
         ("POST", "/api/language") => {
             let body: LangBody = match parse_json(&req) {
                 Ok(v) => v,
@@ -680,7 +737,7 @@ pub fn handle_api(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
                 Err(e) => HttpResponse::json(500, &map_error(&e, None, l)),
             }
         }
-        ("POST", "/api/health/check") => start_health_check(app),
+        ("POST", "/api/health/check") => start_health_check(app, None),
         ("POST", "/api/route/check") => start_route_check(app, req),
         ("POST", "/api/backup/export") => handle_backup_export(app, req),
         ("POST", "/api/backup/restore") => handle_backup_restore(app, req),
@@ -761,19 +818,25 @@ fn handle_dynamic(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
             if let Some(id) = rest.strip_suffix("/download/conf") {
                 return device_download_conf(app, id);
             }
+            if let Some(id) = rest.strip_suffix("/download/xray") {
+                return controls::download_xray(app, id);
+            }
             if let Some(id) = rest.strip_suffix("/download/card") {
                 return device_download_card(app, id);
             }
         }
         if method == "POST" {
+            if let Some(id) = rest.strip_suffix("/reissue") {
+                return controls::reissue(app, id, &req);
+            }
             if let Some(id) = rest.strip_suffix("/handshake") {
                 return start_handshake(app, id);
             }
             if let Some(id) = rest.strip_suffix("/revoke/verify") {
                 return start_revoke_verify(app, id);
             }
-            if rest.strip_suffix("/revoke/confirm").is_some() {
-                return start_revoke_confirm(app, req);
+            if let Some(id) = rest.strip_suffix("/revoke/confirm") {
+                return start_revoke_confirm(app, id, &req);
             }
         }
     }
@@ -805,7 +868,13 @@ fn state_response(app: &Arc<WebApp>) -> HttpResponse {
             hosts: hosts.as_ref().map(hosts_public),
             tunnel,
             owner_available,
-            app_key_enrolled: ssh::existing_app_key(&app.store).is_some(),
+            app_key_enrolled: stack.app_key_enrolled(),
+            versions: app.versions(),
+            group_counts: serde_json::json!({"direct":stack.saved_devices(Group::Direct,l).unwrap_or_default().len(), "original":stack.saved_devices(Group::Original,l).unwrap_or_default().len()}),
+            dns: stack
+                .dns_setting()
+                .unwrap_or_else(|_| vpn_domain::profile::DEFAULT_DNS.into()),
+            default_sni: app.default_sni().into(),
         },
     )
 }
@@ -817,7 +886,8 @@ fn start_preflight(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
         Err(r) => return r,
     };
     let current_hosts = app.stack().hosts;
-    let hosts = match build_hosts(&body, &current_hosts, l) {
+    let sni = body.sni.as_deref().unwrap_or(app.default_sni()).to_owned();
+    let hosts = match build_hosts(&body, &current_hosts, &sni, l) {
         Ok(h) => h,
         Err(field_errors) => {
             return HttpResponse::json(422, &serde_json::json!({ "field_errors": field_errors }));
@@ -838,7 +908,7 @@ fn start_preflight(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
         };
         let mut last_role = Some(Role::A);
         let res = stack.plan_with_prompt(
-            &app_c.config.sni,
+            &sni,
             &mut |ev| {
                 if let InstallEvent::Connecting(r) = ev {
                     last_role = Some(r);
@@ -850,12 +920,19 @@ fn start_preflight(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
             &prompt,
         );
         match res {
-            Ok((_pair, deployment)) => {
-                *app_c.pending_plan.write().unwrap() =
-                    Some((hosts.clone(), deployment.clone(), body.enroll_key));
+            Ok((pair, deployment)) => {
+                *app_c.pending_preflight.lock().unwrap() = Some(PendingPreflight {
+                    hosts,
+                    deployment: deployment.clone(),
+                    sni: sni.clone(),
+                    enroll_key: body.enroll_key,
+                    pair,
+                    created_at: std::time::Instant::now(),
+                });
                 op.push(OpEvent::Done {
                     data: serde_json::json!({
                         "a_ip": deployment.a.v4,
+                        "sni": deployment.sni,
                         "b_ip": deployment.b.v4,
                         "ports": {
                             "a_tcp": deployment.a.tcp,
@@ -886,7 +963,8 @@ fn start_install(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
         Err(r) => return r,
     };
     let current_hosts = app.stack().hosts;
-    let hosts = match build_hosts(&body, &current_hosts, l) {
+    let sni = body.sni.as_deref().unwrap_or(app.default_sni()).to_owned();
+    let hosts = match build_hosts(&body, &current_hosts, &sni, l) {
         Ok(h) => h,
         Err(field_errors) => {
             return HttpResponse::json(422, &serde_json::json!({ "field_errors": field_errors }));
@@ -906,19 +984,40 @@ fn start_install(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
             batch: false,
         };
         let mut last_role = Some(Role::A);
-        let plan_res = stack.plan_with_prompt(
-            &app_c.config.sni,
-            &mut |ev| {
-                if let InstallEvent::Connecting(r) = ev {
-                    last_role = Some(r);
-                } else if matches!(ev, InstallEvent::Inspecting) {
-                    last_role = None;
-                }
-                op.push(install_event_progress(&ev, l));
-            },
-            &prompt,
-        );
-        let (pair, deployment) = match plan_res {
+        let cached = app_c.pending_preflight.lock().unwrap().take().filter(|c| {
+            c.hosts.same_endpoints(&hosts)
+                && c.hosts.ssh_config == hosts.ssh_config
+                && c.sni == sni
+                && c.enroll_key == body.enroll_key
+        });
+        let mut plan = || {
+            stack.plan_with_prompt(
+                &sni,
+                &mut |ev| {
+                    if let InstallEvent::Connecting(r) = ev {
+                        last_role = Some(r);
+                    } else if matches!(ev, InstallEvent::Inspecting) {
+                        last_role = None;
+                    }
+                    op.push(install_event_progress(&ev, l));
+                },
+                &prompt,
+            )
+        };
+        let plan_res = match cached {
+            Some(c) if c.created_at.elapsed() < std::time::Duration::from_secs(600) => {
+                Ok((c.pair, c.deployment))
+            }
+            Some(c) => plan().and_then(|(pair, current)| {
+                ensure!(
+                    current == c.deployment,
+                    "Server addresses or ports changed. Review the new plan before installing."
+                );
+                Ok((pair, current))
+            }),
+            None => plan(),
+        };
+        let preflight = match plan_res {
             Ok(v) => v,
             Err(err) => {
                 op.push(OpEvent::Error {
@@ -929,12 +1028,12 @@ fn start_install(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
         };
         let mut link_ready = false;
         let mut link_pending_reason: Option<String> = None;
-        let install_res = stack.install_with_prompt(
-            pair,
+        let install_res = stack.install_reviewed(
+            preflight,
             app_c.config.image.as_deref(),
             app_c.config.image_sha256.as_deref(),
-            &deployment,
             body.enroll_key,
+            &prompt,
             &mut |ev| {
                 match &ev {
                     InstallEvent::Connecting(r)
@@ -960,15 +1059,17 @@ fn start_install(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
         );
         match install_res {
             Ok(_) => {
+                let same_pair = app_c.stack().root() == stack.root();
                 *app_c.hosts.write().unwrap() = hosts;
                 *app_c.gateway_devices.write().unwrap() = None;
-                *app_c.pending_plan.write().unwrap() = None;
+                *app_c.server_versions.write().unwrap() = [None, None];
                 let now = now_secs();
                 let prev_verified = app_c
                     .tunnel_health
                     .read()
                     .unwrap()
                     .as_ref()
+                    .filter(|_| same_pair)
                     .and_then(|t| t.last_verified);
                 *app_c.tunnel_health.write().unwrap() = Some(TunnelSnapshot {
                     checked: true,
@@ -1023,7 +1124,7 @@ fn start_refresh_devices(app: &Arc<WebApp>) -> HttpResponse {
         match stack.devices_with_prompt(group, &prompt) {
             Ok(list) => {
                 let _ = stack.remember_device_names(group, &list);
-                *app_c.gateway_devices.write().unwrap() = Some(list.clone());
+                app_c.cache_devices(&stack, group, Some(list.clone()));
                 match build_device_list(&stack, group, Some(&list), l) {
                     Ok((devices, _)) => op.push(OpEvent::Done {
                         data: serde_json::json!({ "devices": devices }),
@@ -1141,7 +1242,7 @@ fn start_add_device(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
                 if let Some(ref mut s) = session {
                     if let Ok(list) = s.devices() {
                         let _ = stack.remember_device_names(group, &list);
-                        *app_c.gateway_devices.write().unwrap() = Some(list);
+                        app_c.cache_devices(&stack, group, Some(list));
                     }
                 }
                 let public = profiles[0].public().map(ToOwned::to_owned);
@@ -1270,15 +1371,16 @@ fn start_batch_devices(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
                     if let Some(ref mut s) = session {
                         if let Ok(list) = s.devices() {
                             let _ = stack.remember_device_names(group, &list);
-                            *app_c.gateway_devices.write().unwrap() = Some(list);
+                            app_c.cache_devices(&stack, group, Some(list));
                         }
                     }
                     let issued: Vec<Value> = names
                         .iter()
-                        .map(|n| serde_json::json!({ "id": n.key_id(), "name": n.as_str() }))
+                        .zip(&profiles)
+                        .map(|(n, profile)| serde_json::json!({ "id": n.key_id(), "name": n.as_str(), "public": profile.public() }))
                         .collect();
                     op.push(OpEvent::Done {
-                        data: serde_json::json!({ "issued": issued }),
+                        data: serde_json::json!({ "issued": issued, "group": group }),
                     });
                 }
                 Err(e) => op.push(OpEvent::Error {
@@ -1299,11 +1401,19 @@ fn device_qr_response(app: &Arc<WebApp>, id: &str) -> HttpResponse {
     };
     match profile.qr_bundle(&stack, group, l) {
         Ok(bundle) => {
+            let xray = match profile
+                .guest_xray_link(&stack, group)
+                .and_then(controls::xray_qr)
+            {
+                Ok(xray) => xray,
+                Err(err) => return HttpResponse::json(422, &map_error(&err, None, l)),
+            };
             let messenger = sharing::messenger_text(&profile.name, l);
             HttpResponse::json(
                 200,
                 &serde_json::json!({
                     "qr": bundle,
+                    "xray": xray,
                     "messenger_text": messenger,
                 }),
             )
@@ -1367,7 +1477,7 @@ fn start_handshake(app: &Arc<WebApp>, id: &str) -> HttpResponse {
                 .as_ref()
                 .and_then(|list| {
                     list.iter()
-                        .find(|d| !d.owner && gateway_device_id(d) == id)
+                        .find(|d| !d.owner && gateway_matches_id(d, id))
                         .map(|d| d.public.clone())
                 })
         });
@@ -1411,17 +1521,13 @@ fn start_revoke_verify(app: &Arc<WebApp>, id: &str) -> HttpResponse {
         .as_ref()
         .and_then(|list| {
             list.iter()
-                .find(|d| !d.owner && gateway_device_id(d) == id)
+                .find(|d| !d.owner && gateway_matches_id(d, id))
                 .cloned()
         });
-    let expected_public = expected_remote
+    let expected_public = expected_local
         .as_ref()
-        .map(|d| d.public.clone())
-        .or_else(|| {
-            expected_local
-                .as_ref()
-                .and_then(|p| p.cached_key().map(ToOwned::to_owned))
-        });
+        .and_then(|p| p.cached_key().map(ToOwned::to_owned))
+        .or_else(|| expected_remote.map(|d| d.public));
 
     let target_id = id.to_owned();
     let app_c = Arc::clone(app);
@@ -1440,7 +1546,7 @@ fn start_revoke_verify(app: &Arc<WebApp>, id: &str) -> HttpResponse {
         match stack.devices_with_prompt(group, &prompt) {
             Ok(devices) => {
                 let _ = stack.remember_device_names(group, &devices);
-                *app_c.gateway_devices.write().unwrap() = Some(devices.clone());
+                app_c.cache_devices(&stack, group, Some(devices.clone()));
                 let matched = devices.into_iter().find(|d| {
                     if d.owner {
                         return false;
@@ -1454,7 +1560,7 @@ fn start_revoke_verify(app: &Arc<WebApp>, id: &str) -> HttpResponse {
                         return DeviceName::parse(&d.name)
                             .is_ok_and(|n| n.key_id() == local.storage_id());
                     }
-                    gateway_device_id(d) == target_id
+                    gateway_matches_id(d, &target_id)
                 });
                 match matched {
                     Some(dev) => op.push(OpEvent::Done {
@@ -1482,14 +1588,15 @@ fn start_revoke_verify(app: &Arc<WebApp>, id: &str) -> HttpResponse {
     HttpResponse::json(200, &serde_json::json!({ "op_id": op_id }))
 }
 
-fn start_revoke_confirm(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
+fn start_revoke_confirm(app: &Arc<WebApp>, id: &str, req: &HttpRequest) -> HttpResponse {
     #[derive(Deserialize)]
     struct RevokeBody {
         name: String,
         public: String,
+        group: Option<Group>,
     }
     let l = app.store.language();
-    let body: RevokeBody = match parse_json(&req) {
+    let body: RevokeBody = match parse_json(req) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1497,11 +1604,24 @@ fn start_revoke_confirm(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
         Ok(n) => n,
         Err(e) => return HttpResponse::json(422, &map_error(&e, None, l)),
     };
+    let stack = app.stack();
+    let group = match stack.group() {
+        Ok(group) => group,
+        Err(e) => return HttpResponse::json(422, &map_error(&e, None, l)),
+    };
+    if name.folded() == "owner"
+        || (id != name.key_id() && id != gateway_key_id(&body.public))
+        || body.group.is_some_and(|g| g != group)
+    {
+        return invalid_resp(
+            l,
+            "Device or group changed. Sync devices again.",
+            "Устройство или группа изменились. Обновите устройства.",
+        );
+    }
     let app_c = Arc::clone(app);
     let op_id = app.hub.spawn(Arc::clone(&app.active_ops), move |op| {
         let prompt = WebPrompt::new(Arc::clone(&app_c.hub), Arc::clone(&op), None, None);
-        let stack = app_c.stack();
-        let group = stack.group().unwrap_or(Group::Direct);
         op.push(OpEvent::Progress {
             stage: "revoking".into(),
             server: Some(if group.gateway() == Role::A { "A" } else { "B" }),
@@ -1512,9 +1632,9 @@ fn start_revoke_confirm(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
         match stack.revoke_with_prompt(group, &name, &body.public, &prompt) {
             Ok(()) => {
                 if let Ok(list) = stack.devices_with_prompt(group, &prompt) {
-                    *app_c.gateway_devices.write().unwrap() = Some(list);
+                    app_c.cache_devices(&stack, group, Some(list));
                 } else {
-                    *app_c.gateway_devices.write().unwrap() = None;
+                    app_c.cache_devices(&stack, group, None);
                 }
                 op.push(OpEvent::Done {
                     data: serde_json::json!({ "ok": true }),
@@ -1528,12 +1648,19 @@ fn start_revoke_confirm(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
     HttpResponse::json(200, &serde_json::json!({ "op_id": op_id }))
 }
 
-fn start_health_check(app: &Arc<WebApp>) -> HttpResponse {
+fn start_health_check(app: &Arc<WebApp>, sync: Option<bool>) -> HttpResponse {
     let l = app.store.language();
     let app_c = Arc::clone(app);
+    let stack = app.stack();
+    let group = stack.group().unwrap_or(Group::Direct);
     let op_id = app.hub.spawn(Arc::clone(&app.active_ops), move |op| {
-        let prompt = WebPrompt::new(Arc::clone(&app_c.hub), Arc::clone(&op), None, None);
-        let stack = app_c.stack();
+        let web_prompt = WebPrompt::new(Arc::clone(&app_c.hub), Arc::clone(&op), None, None);
+        let silent = sync == Some(true);
+        let prompt: &dyn ssh::Prompt = if silent {
+            &super::ops::SilentPrompt
+        } else {
+            &web_prompt
+        };
         op.push(OpEvent::Progress {
             stage: "health".into(),
             server: None,
@@ -1545,6 +1672,9 @@ fn start_health_check(app: &Arc<WebApp>) -> HttpResponse {
         });
         match stack.inspect_servers_with_prompt(
             |check| {
+                if silent && matches!(check.gateway, Gateway::NoSsh(_) | Gateway::NoStatus(_)) {
+                    anyhow::bail!("Background sync unavailable");
+                }
                 op.push(OpEvent::Progress {
                     stage: "health_server".into(),
                     server: Some(if check.role == Role::A { "A" } else { "B" }),
@@ -1563,7 +1693,7 @@ fn start_health_check(app: &Arc<WebApp>) -> HttpResponse {
                 });
                 Ok(())
             },
-            &prompt,
+            prompt,
         ) {
             Ok(checks) => {
                 let verified = checks.iter().all(ServerCheck::verified);
@@ -1600,11 +1730,55 @@ fn start_health_check(app: &Arc<WebApp>) -> HttpResponse {
                     },
                     details: details.join("\n"),
                 };
+                if app_c.stack().root() != stack.root() {
+                    op.push(OpEvent::Done {
+                        data: serde_json::json!({"skipped":true}),
+                    });
+                    return;
+                }
+                let versions = checks.map(|check| match check.gateway {
+                    Gateway::Report(row) => row["version"].as_str().map(str::to_owned),
+                    _ => None,
+                });
+                *app_c.server_versions.write().unwrap() = versions;
                 *app_c.tunnel_health.write().unwrap() = Some(snap.clone());
+                if sync.is_some() {
+                    op.push(OpEvent::Progress {
+                        stage: "devices".into(),
+                        server: None,
+                        sent: None,
+                        total: None,
+                        label: l
+                            .pick("Refreshing gateway devices…", "Обновляем устройства шлюза…")
+                            .into(),
+                    });
+                    match stack.devices_with_prompt(group, prompt).and_then(|list| {
+                        stack.remember_device_names(group, &list)?;
+                        app_c.cache_devices(&stack, group, Some(list));
+                        Ok(())
+                    }) {
+                        Ok(()) => (),
+                        Err(_) if silent => {
+                            op.push(OpEvent::Done {
+                                data: serde_json::json!({"skipped":true}),
+                            });
+                            return;
+                        }
+                        Err(e) => {
+                            op.push(OpEvent::Error {
+                                error: map_error(&e, Some(group.gateway()), l),
+                            });
+                            return;
+                        }
+                    }
+                }
                 op.push(OpEvent::Done {
-                    data: serde_json::json!({ "tunnel": snap }),
+                    data: serde_json::json!({ "tunnel": snap, "versions":app_c.versions() }),
                 });
             }
+            Err(_) if silent => op.push(OpEvent::Done {
+                data: serde_json::json!({"skipped":true}),
+            }),
             Err(e) => {
                 let now = now_secs();
                 let prev = app_c
@@ -1838,6 +2012,8 @@ fn handle_backup_restore(app: &Arc<WebApp>, req: HttpRequest) -> HttpResponse {
             }
             *app.gateway_devices.write().unwrap() = None;
             *app.tunnel_health.write().unwrap() = None;
+            *app.server_versions.write().unwrap() = [None, None];
+            *app.pending_preflight.lock().unwrap() = None;
             let new_lang = app.store.language();
             HttpResponse::json(
                 200,

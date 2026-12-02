@@ -1,4 +1,4 @@
-use crate::disk::{write, Disk};
+use crate::{disk::Disk, peers};
 use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ pub struct Identity {
     pub link_psk: Option<String>,
     pub link_header: Option<String>,
     reality: KeyPair,
-    uuid: String,
+    pub(super) uuid: String,
     sid: String,
     path: String,
 }
@@ -34,19 +34,23 @@ impl Identity {
             path: format!("/{}", URL_SAFE_NO_PAD.encode(keys::random::<16>()?)),
         })
     }
-    pub fn reality(&self) -> Reality {
+    pub fn reality_for(&self, uuid: &str) -> Reality {
         Reality {
-            uuid: self.uuid.clone(),
+            uuid: uuid.to_owned(),
             reality_public: self.reality.public.clone(),
             sid: self.sid.clone(),
             path: self.path.clone(),
         }
     }
-    fn xray(&self, cfg: &NodeConfig) -> serde_json::Value {
+    pub fn xray_config(&self, cfg: &NodeConfig, guest_uuids: &[&str]) -> serde_json::Value {
         let sni = &cfg.deployment.sni;
+        let clients: Vec<_> = std::iter::once(self.uuid.as_str())
+            .chain(guest_uuids.iter().copied())
+            .map(|uuid| json!({"id": uuid}))
+            .collect();
         json!({
         "log":{"loglevel":"warning","access":"none"},
-        "inbounds":[{"listen":"::","port":XRAY_PORT,"protocol":"vless","settings":{"clients":[{"id":self.uuid}],"decryption":"none"},
+        "inbounds":[{"listen":"::","port":XRAY_PORT,"protocol":"vless","settings":{"clients":clients,"decryption":"none"},
             "streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"target":format!("127.0.0.1:{}",vpn_domain::deployment::REALITY_TARGET_PORT),"serverNames":[sni],"privateKey":self.reality.private,"shortIds":[self.sid]},
             "xhttpSettings":{"mode":"auto","path":self.path}}}],"routing":{"domainStrategy":"IPIfNonMatch","rules":[{"type":"field","ip":["127.0.0.0/8","::1/128"],"outboundTag":"blocked"}]},"outbounds":[{"protocol":"freedom"},{"tag":"blocked","protocol":"blackhole"}]})
     }
@@ -68,11 +72,7 @@ pub fn initialize(d: &Disk, cfg: NodeConfig) -> Result<LinkOffer> {
         }
     };
     d.put("config.json", &cfg)?;
-    write(
-        &d.xray.join("config.json"),
-        &serde_json::to_vec(&identity.xray(&cfg))?,
-        0o640,
-    )?;
+    peers::recover(d, &cfg, &identity)?;
     Ok(LinkOffer {
         public: identity.tunnel.public,
         header: identity.link_header,

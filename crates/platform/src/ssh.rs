@@ -57,6 +57,15 @@ impl fmt::Display for AuthCancelled {
 }
 impl std::error::Error for AuthCancelled {}
 
+#[derive(Debug)]
+pub struct UnsupportedOperation(String);
+impl fmt::Display for UnsupportedOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Unsupported server operation {}", self.0)
+    }
+}
+impl std::error::Error for UnsupportedOperation {}
+
 pub trait Prompt: Send + Sync {
     fn ask(&self, request: AuthRequest) -> Result<AuthDecision>;
     fn use_askpass(&self) -> bool {
@@ -589,12 +598,22 @@ impl Ssh {
     fn reply(&mut self, op: &str) -> Result<Vec<u8>> {
         self.input.flush()?;
         let mut reply = String::new();
-        self.out.read_line(&mut reply)?;
-        let (rc, size) = reply.trim().split_once(' ').context("Lost SSH session")?;
+        if self.out.read_line(&mut reply)? == 0 {
+            return Err(
+                std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "Lost SSH session").into(),
+            );
+        }
+        let (rc, size) = reply
+            .trim()
+            .split_once(' ')
+            .context("Invalid SSH operation response")?;
         let size: usize = size.trim().parse()?;
         ensure!(size <= 32 << 20, "Remote response is too large");
         let mut data = vec![0; size];
         self.out.read_exact(&mut data)?;
+        if rc == "64" {
+            return Err(UnsupportedOperation(op.to_owned()).into());
+        }
         if rc != "0" {
             bail!("Server {} could not complete {op} (exit {rc})", self.role)
         }

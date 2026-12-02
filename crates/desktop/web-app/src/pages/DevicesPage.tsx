@@ -23,9 +23,9 @@ import { Disclosure } from "@/components/ui/Disclosure";
 import { Input, Label, Textarea } from "@/components/ui/Input";
 import { SegmentedTabs } from "@/components/ui/SegmentedTabs";
 import { useApp } from "@/context/AppContext";
-import { apiJson, type ApiError } from "@/lib/api";
+import { apiFetch, apiJson, type ApiError } from "@/lib/api";
 import { formatLocalExact, formatLocalRelative } from "@/lib/i18n";
-import type { BatchIssuedItem, DeviceItem, FriendlyError } from "@/lib/types";
+import type { BatchIssuedItem, DeviceItem, FriendlyError, Group, Language, XrayQr } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type DeviceModalState =
@@ -38,12 +38,15 @@ type DeviceModalState =
       prefix: string;
       count: number;
       start: number;
+      manualStart?: boolean;
+      suggestedPrefix?: string;
+      group: Group;
       busy: boolean;
       progress: string;
       error: FriendlyError | null;
       issued: BatchIssuedItem[] | null;
     }
-  | { kind: "revoke_confirm"; id: string; name: string; publicKey: string; busy: boolean; error: FriendlyError | null };
+  | { kind: "revoke_confirm"; reissue: boolean; group: Group; id: string; name: string; publicKey: string; busy: boolean; error: FriendlyError | null };
 
 function DeviceIcon({ dev }: { dev: DeviceItem }) {
   if (dev.owner) return <Star className="h-4 w-4 shrink-0" />;
@@ -55,6 +58,33 @@ function DeviceIcon({ dev }: { dev: DeviceItem }) {
   return <Smartphone className="h-4 w-4 shrink-0" />;
 }
 
+function formatBytes(bytes: number, language: Language) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+  const index = Math.min(units.length - 1, Math.floor(Math.log(Math.max(1, bytes)) / Math.log(1024)));
+  return `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(bytes / 1024 ** index)} ${units[index]}`;
+}
+
+function Traffic({ device, lang }: { device: DeviceItem; lang: Language }) {
+  const totals = [
+    device.rx_bytes != null && `RX ${formatBytes(device.rx_bytes, lang)}`,
+    device.tx_bytes != null && `TX ${formatBytes(device.tx_bytes, lang)}`,
+  ].filter(Boolean);
+  return totals.length ? <span className="block text-xs text-muted-foreground tabular-nums">{totals.join(" · ")}</span> : null;
+}
+
+function XrayPanel({ xray, download, copy }: { xray: XrayQr; download: string; copy: (text: string) => Promise<void> }) {
+  const { tr } = useApp();
+  return <section className="flex flex-col items-start gap-3">
+    <strong className="text-sm">VLESS/REALITY (TCP)</strong>
+    <p className="text-xs text-muted-foreground">{tr("tcp_help")}</p>
+    <div className="qr-svg w-56 max-w-full rounded-xl bg-white p-3 border border-border" dangerouslySetInnerHTML={{ __html: xray.qr_svg }} />
+    <div className="flex flex-wrap items-center gap-3">
+      <Button variant="outline" size="sm" onClick={() => void copy(xray.link)}><Copy className="h-3.5 w-3.5" />{tr("copy_vless")}</Button>
+      <a className="text-sm underline" href={download} download>Xray.txt</a>
+    </div>
+  </section>;
+}
+
 export function DevicesPage() {
   const {
     csrfToken,
@@ -62,10 +92,9 @@ export function DevicesPage() {
     tunnel,
     devices,
     selectedDeviceId,
-    selectedQr,
+    selectedQr, selectedXray, group, syncProgress,
     selectedMessengerText,
     ownerFiles,
-    healthBusy,
     healthError,
     refreshBusy,
     handshake,
@@ -76,13 +105,14 @@ export function DevicesPage() {
     toast,
     selectDevice,
     loadDevices,
-    runHealthCheck,
     refreshDevices,
     startHandshakeWatch,
     stopHandshakeWatch,
     openOperation,
   } = useApp();
 
+  const [protocol, setProtocol] = useState<"udp" | "tcp">("udp");
+  const [includeKey, setIncludeKey] = useState(false);
   const [qrChunkIdx, setQrChunkIdx] = useState(0);
   const [qrShowAll, setQrShowAll] = useState(false);
   const [revokeBusyId, setRevokeBusyId] = useState<string | null>(null);
@@ -91,6 +121,8 @@ export function DevicesPage() {
 
   useEffect(() => {
     setQrChunkIdx(0);
+    setProtocol("udp");
+    setIncludeKey(false);
     setQrShowAll(false);
   }, [selectedDeviceId]);
 
@@ -126,13 +158,42 @@ export function DevicesPage() {
     }
   }
 
-  const handleCopyMessenger = async () => {
+  const copy = async (value: string) => {
     try {
-      await navigator.clipboard.writeText(selectedMessengerText);
+      await navigator.clipboard.writeText(value);
       toast(tr("copied_toast"));
-    } catch {
-      toast(selectedMessengerText);
-    }
+    } catch { toast(tr("copy_failed")); }
+  };
+
+  const suggestedPrefix = modal?.kind === "batch" && modal.mode === "prefix" && !modal.manualStart && !modal.busy && !modal.issued ? modal.prefix.trim() : "";
+  useEffect(() => {
+    if (!suggestedPrefix) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const { start } = await apiJson<{ start: number }>("GET", `/api/devices/next-start?prefix=${encodeURIComponent(suggestedPrefix)}`, csrfToken);
+        if (active) setModal(prev => prev?.kind === "batch" && !prev.manualStart ? { ...prev, start, suggestedPrefix, error: null } : prev);
+      } catch (err) {
+        if (active) setModal(prev => prev?.kind === "batch" ? { ...prev, error: (err as ApiError).data } : prev);
+      }
+    }, 120);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [suggestedPrefix, csrfToken, group]);
+
+  const downloadBatch = async () => {
+    if (modal?.kind !== "batch" || !modal.issued) return;
+    try {
+      const response = await apiFetch("POST", "/api/devices/batch-zip", csrfToken, {
+        ids: modal.issued.map(item => item.id),
+        expected_keys: Object.fromEntries(modal.issued.filter(item => item.public).map(item => [item.id, item.public])),
+        group: modal.group,
+      });
+      if (!response.ok) { const e = await response.json(); throw new Error(e.hint || e.title || e.error); }
+      const url = URL.createObjectURL(await response.blob());
+      const a = document.createElement("a");
+      a.href = url; a.download = "VPN-profiles.zip"; a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) { toast((err as Error).message); }
   };
 
   const handleAddSubmit = async (e: FormEvent) => {
@@ -240,7 +301,7 @@ export function DevicesPage() {
     }
   };
 
-  const handleRevokeVerify = async (id: string) => {
+  const handleRevokeVerify = async (id: string, reissue = false) => {
     setRevokeBusyId(id);
     setLocalError(null);
     try {
@@ -253,8 +314,11 @@ export function DevicesPage() {
       openOperation<{ name: string; public: string }>(res.op_id, {
         onDone: (data) => {
           setRevokeBusyId(null);
+          if (selected?.public && selected.public !== data.public) {
+            setLocalError({ title: tr("identity_changed") }); return;
+          }
           setModal({
-            kind: "revoke_confirm",
+            kind: "revoke_confirm", reissue, group,
             id,
             name: data.name,
             publicKey: data.public,
@@ -280,14 +344,18 @@ export function DevicesPage() {
     try {
       const res = await apiJson<{ op_id: string }>(
         "POST",
-        `/api/devices/${encodeURIComponent(modal.id)}/revoke/confirm`,
+        `/api/devices/${encodeURIComponent(modal.id)}/${modal.reissue ? "reissue" : "revoke/confirm"}`,
         csrfToken,
-        { name: modal.name, public: modal.publicKey },
+        { name: modal.name, public: modal.publicKey, group: modal.group, confirmed: true },
       );
-      openOperation(res.op_id, {
-        onDone: async () => {
+      openOperation<{ device_id?: string }>(res.op_id, {
+        onDone: async (data) => {
           setModal(null);
           await loadDevices();
+          if (modal.reissue && data.device_id) {
+            await selectDevice(data.device_id);
+            await startHandshakeWatch(data.device_id);
+          }
         },
         onError: (err) => {
           setModal((prev) =>
@@ -331,20 +399,11 @@ export function DevicesPage() {
             <Button
               variant="link"
               size="sm"
-              loading={healthBusy}
-              onClick={() => void runHealthCheck()}
-            >
-              {!healthBusy && <Check className="h-3.5 w-3.5" />}
-              <span>{healthBusy ? tr("health_checking") : tr("health_check_btn")}</span>
-            </Button>
-            <Button
-              variant="link"
-              size="sm"
               loading={refreshBusy}
               onClick={() => void refreshDevices()}
             >
               {!refreshBusy && <RefreshCw className="h-3.5 w-3.5" />}
-              <span>{tr("refresh_devices")}</span>
+              <span>{syncProgress || tr("sync")}</span>
             </Button>
           </div>
         </div>
@@ -430,6 +489,7 @@ export function DevicesPage() {
                       </span>
                     </div>
                     <div className="truncate text-xs text-muted-foreground">{seenText}</div>
+                    <Traffic device={dev} lang={lang} />
                   </div>
                 </button>
               );
@@ -442,7 +502,7 @@ export function DevicesPage() {
             className="w-full"
             onClick={() =>
               setModal({
-                kind: "batch",
+                kind: "batch", group,
                 mode: "list",
                 namesText: "",
                 prefix: "Guest",
@@ -481,7 +541,16 @@ export function DevicesPage() {
                   </div>
                 </div>
 
-                <p className="text-xs text-muted-foreground m-0">{tr("owner_files_hint")}</p>
+                <p className="text-xs text-muted-foreground m-0">{tr("owner_formats")}</p>
+                {selectedQr && <section className="flex flex-col gap-2">
+                  <strong className="text-sm">AmneziaVPN (UDP)</strong>
+                  <span className="text-xs text-muted-foreground">{tr("qr_scan_title")}</span>
+                  <div className="flex flex-wrap gap-3">{selectedQr.chunks.map((svg, i) => <div key={i}>
+                    <div className="qr-svg w-56 max-w-full rounded-xl bg-white p-3 border border-border" dangerouslySetInnerHTML={{ __html: svg }} />
+                    <span className="text-xs text-muted-foreground">{tr("qr_code_of", {i: i+1, n: selectedQr.chunks.length})}</span>
+                  </div>)}</div>
+                </section>}
+                {selectedXray && <XrayPanel xray={selectedXray} download="/api/owner/download/A-Xray.txt" copy={copy} />}
 
                 <div className="flex flex-wrap gap-2">
                   {ownerFiles.length > 0 ? (
@@ -521,7 +590,12 @@ export function DevicesPage() {
                   </div>
                 </div>
 
-                {selected.local_available && selectedQr ? (
+                {selectedXray && <SegmentedTabs value={protocol} onChange={setProtocol} items={[
+                  {value: "udp", label: "AmneziaWG (UDP)"}, {value: "tcp", label: "VLESS/REALITY (TCP)"},
+                ]} />}
+                {protocol === "tcp" && selectedXray ? (
+                  <XrayPanel xray={selectedXray} download={`/api/devices/${encodeURIComponent(selected.id)}/download/xray`} copy={copy} />
+                ) : selected.local_available && selectedQr ? (
                   <>
                     <div className="flex flex-col items-center gap-3.5 py-2">
                       <div className="text-xs text-muted-foreground">{tr("qr_scan_title")}</div>
@@ -632,7 +706,11 @@ export function DevicesPage() {
                     )}
                   </>
                 ) : (
-                  <div className="text-sm text-muted-foreground">{tr("local_missing")}</div>
+                  <div className="flex flex-col items-start gap-2 text-sm text-muted-foreground">
+                    {tr("local_missing")}
+                    {selected.gateway_known && !selected.duplicate_source && <Button variant="outline" size="sm" loading={revokeBusyId === selected.id}
+                      onClick={() => void handleRevokeVerify(selected.id, true)}>{tr("reissue")}</Button>}
+                  </div>
                 )}
 
                 <CardFooter>
@@ -654,7 +732,9 @@ export function DevicesPage() {
                         <Download className="h-3.5 w-3.5" />
                         <span>{tr("share_conf_btn")}</span>
                       </a>
-                      <Button variant="outline" size="sm" onClick={() => void handleCopyMessenger()}>
+                      <Button variant="outline" size="sm" onClick={() => void copy(selectedQr.share_link)}><Copy className="h-3.5 w-3.5" />{tr("copy_vpn")}</Button>
+                      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={includeKey} onChange={(e) => setIncludeKey(e.target.checked)} />{tr("include_key")}</label>
+                      <Button variant="outline" size="sm" onClick={() => void copy(includeKey ? `${selectedMessengerText}\n\n${tr("key_import")}\n${selectedQr.share_link}` : selectedMessengerText)}>
                         <Copy className="h-3.5 w-3.5" />
                         <span>{tr("share_msg_btn")}</span>
                       </Button>
@@ -786,7 +866,7 @@ export function DevicesPage() {
                 ))}
               </div>
               <DialogFooter>
-                <div />
+                <Button variant="outline" onClick={() => void downloadBatch()}><Download className="h-4 w-4" />{tr("download_zip")}</Button>
                 <Button variant="default" onClick={() => setModal(null)}>
                   {tr("go_devices")}
                 </Button>
@@ -822,7 +902,7 @@ export function DevicesPage() {
                       <Label>{tr("batch_prefix_label")}</Label>
                       <Input
                         value={modal.prefix}
-                        onChange={(e) => setModal({ ...modal, prefix: e.target.value })}
+                        onChange={(e) => setModal({ ...modal, prefix: e.target.value, manualStart: false, suggestedPrefix: undefined })}
                       />
                     </div>
                     <div className="flex flex-col gap-1.5">
@@ -842,7 +922,7 @@ export function DevicesPage() {
                       type="number"
                       min={1}
                       value={modal.start}
-                      onChange={(e) => setModal({ ...modal, start: Number(e.target.value || 1) })}
+                      onChange={(e) => setModal({ ...modal, start: Number(e.target.value || 1), manualStart: true })}
                     />
                   </div>
                 </div>
@@ -858,7 +938,7 @@ export function DevicesPage() {
                 <Button type="button" variant="outline" onClick={() => setModal(null)}>
                   {tr("cancel")}
                 </Button>
-                <Button type="submit" variant="default" loading={modal.busy}>
+                <Button type="submit" variant="default" loading={modal.busy} disabled={modal.mode === "prefix" && !modal.manualStart && modal.suggestedPrefix !== modal.prefix.trim()}>
                   {tr("batch_submit")}
                 </Button>
               </DialogFooter>
@@ -871,8 +951,8 @@ export function DevicesPage() {
       {modal?.kind === "revoke_confirm" && (
         <Dialog open onClose={() => setModal(null)} closeLabel={tr("cancel")}>
           <DialogHeader>
-            <DialogTitle>{tr("revoke_confirm_title", { name: modal.name })}</DialogTitle>
-            <DialogDescription>{tr("revoke_confirm_body")}</DialogDescription>
+            <DialogTitle>{tr(modal.reissue ? "reissue_title" : "revoke_confirm_title", { name: modal.name })}</DialogTitle>
+            <DialogDescription>{tr(modal.reissue ? "reissue_body" : "revoke_confirm_body")} {tr("xray_reload_note")}</DialogDescription>
           </DialogHeader>
           <div className="mt-3">
             <FriendlyErrorAlert error={modal.error} />
@@ -886,7 +966,7 @@ export function DevicesPage() {
               loading={modal.busy}
               onClick={() => void handleRevokeConfirm()}
             >
-              {tr("revoke_confirm_btn")}
+              {tr(modal.reissue ? "reissue" : "revoke_confirm_btn")}
             </Button>
           </DialogFooter>
         </Dialog>

@@ -142,7 +142,8 @@ fn dispatch(d: &Disk, req: Request) -> Result<Value> {
             d, &cfg, &name, &public, existing,
         )?)?),
         Request::Revoke { name, public, .. } => {
-            Ok(json!({"revoked":peers::revoke(d,&cfg,&name,&public)?}))
+            let (revoked, reload_xray) = peers::revoke(d, &cfg, &name, &public)?;
+            Ok(json!({"revoked": revoked, "reload_xray": reload_xray}))
         }
         Request::Devices { .. } => Ok(json!({"devices":peers::devices(d)?})),
         Request::Route {

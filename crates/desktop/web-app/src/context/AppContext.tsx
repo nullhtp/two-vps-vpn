@@ -27,6 +27,8 @@ import type {
   Language,
   QrBundle,
   StateResponse,
+  ServerVersions,
+  XrayQr,
   ThemeMode,
   ToastMessage,
   TunnelSnapshot,
@@ -71,6 +73,12 @@ interface AppContextValue {
   tunnel: TunnelSnapshot | null;
   ownerAvailable: boolean;
   appKeyEnrolled: boolean;
+  versions: ServerVersions;
+  groupCounts: Record<Group, number>;
+  dns: string;
+  defaultSni: string;
+  selectedXray: XrayQr | null;
+  syncProgress: string;
 
   devices: DeviceItem[];
   gatewaySynced: boolean;
@@ -92,7 +100,7 @@ interface AppContextValue {
   trList: (key: "checklist_items" | "quick_device_names") => readonly string[];
   toast: (text: string) => void;
 
-  loadState: (preserveRoute?: boolean) => Promise<void>;
+  loadState: (preserveRoute?: boolean) => Promise<StateResponse>;
   loadDevices: () => Promise<void>;
   selectDevice: (id: string) => Promise<void>;
   setLanguage: (lang: Language) => Promise<void>;
@@ -100,7 +108,7 @@ interface AppContextValue {
   setTheme: (theme: ThemeMode) => void;
   cycleTheme: () => void;
   runHealthCheck: () => Promise<boolean>;
-  refreshDevices: () => Promise<void>;
+  refreshDevices: (silent?: boolean) => Promise<void>;
   startHandshakeWatch: (deviceId: string) => Promise<void>;
   stopHandshakeWatch: (sendCancel?: boolean) => void;
   respondAuthPrompt: (body: { trust?: boolean; value?: string; cancel?: boolean }) => Promise<void>;
@@ -128,6 +136,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [ownerAvailable, setOwnerAvailable] = useState(false);
   const [appKeyEnrolled, setAppKeyEnrolled] = useState(false);
 
+  const [versions, setVersions] = useState<ServerVersions>({ a: null, b: null, bundled: "" });
+  const [groupCounts, setGroupCounts] = useState<Record<Group, number>>({ direct: 0, original: 0 });
+  const [dns, setDns] = useState("1.1.1.1, 8.8.8.8");
+  const [defaultSni, setDefaultSni] = useState("www.wikipedia.org");
+  const [selectedXray, setSelectedXray] = useState<XrayQr | null>(null);
+  const [syncProgress, setSyncProgress] = useState("");
+  const detailsGeneration = useRef(0);
+  const listGeneration = useRef(0);
+  const devicesRef = useRef<DeviceItem[]>([]);
+  const syncStream = useRef<EventSource | null>(null);
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [gatewaySynced, setGatewaySynced] = useState(false);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
@@ -211,21 +229,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const loadSelectedDeviceDetails = useCallback(
     async (list: DeviceItem[], targetId: string | null) => {
+      const generation = ++detailsGeneration.current;
+      setSelectedXray(null);
       setSelectedQr(null);
       setSelectedMessengerText("");
       setOwnerFiles([]);
       const dev = list.find((d) => d.id === targetId);
       if (!dev) return;
       if (dev.owner && dev.local_available) {
-        const res = await apiJson<{ files: string[] }>("GET", "/api/owner/files", csrfRef.current);
-        setOwnerFiles(res.files || []);
+        const [files, profile] = await Promise.all([
+          apiJson<{ files: string[] }>("GET", "/api/owner/files", csrfRef.current),
+          apiJson<{ qr: QrBundle | null; xray: XrayQr | null }>("GET", "/api/owner/qr", csrfRef.current).catch(() => null),
+        ]);
+        if (generation !== detailsGeneration.current) return;
+        setOwnerFiles(files.files || []);
+        setSelectedQr(profile?.qr ?? null);
+        setSelectedXray(profile?.xray ?? null);
       } else if (!dev.owner && dev.local_available) {
-        const res = await apiJson<{ qr: QrBundle; messenger_text: string }>(
-          "GET",
-          `/api/devices/${encodeURIComponent(dev.id)}/qr`,
-          csrfRef.current,
+        const res = await apiJson<{ qr: QrBundle; xray: XrayQr | null; messenger_text: string }>(
+          "GET", `/api/devices/${encodeURIComponent(dev.id)}/qr`, csrfRef.current,
         );
+        if (generation !== detailsGeneration.current) return;
         setSelectedQr(res.qr);
+        setSelectedXray(res.xray);
         setSelectedMessengerText(res.messenger_text || "");
       }
     },
@@ -233,13 +259,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const loadDevices = useCallback(async () => {
+    const generation = ++listGeneration.current;
     const data = await apiJson<{
       devices: DeviceItem[];
       gateway_synced: boolean;
       group?: Group;
     }>("GET", "/api/devices", csrfRef.current);
+    if (generation !== listGeneration.current) return;
     const list = data.devices || [];
+    devicesRef.current = list;
     setDevices(list);
+    if (data.group) setGroupCounts(prev => ({ ...prev, [data.group!]: list.filter(d => !d.owner && d.local_available).length }));
     setGatewaySynced(Boolean(data.gateway_synced));
     if (data.group) setGroupState(data.group);
 
@@ -265,6 +295,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setTunnel(data.tunnel || null);
       setOwnerAvailable(Boolean(data.owner_available));
       setAppKeyEnrolled(Boolean(data.app_key_enrolled));
+      setVersions(data.versions);
+      setGroupCounts(data.group_counts);
+      setDns(data.dns);
+      setDefaultSni(data.default_sni);
       document.documentElement.lang = data.language === "ru" ? "ru" : "en";
 
       if (data.configured) {
@@ -273,6 +307,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!preserveRoute) {
         setLocation(data.configured ? "/devices" : "/welcome", { replace: true });
       }
+      return data;
     },
     [loadDevices, setLocation],
   );
@@ -308,9 +343,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setHandshake({ opId: null, status: null, message: "" });
       setSelectedDeviceId(id);
       selectedIdRef.current = id;
-      await loadSelectedDeviceDetails(devices, id);
+      await loadSelectedDeviceDetails(devicesRef.current, id);
     },
-    [devices, loadSelectedDeviceDetails, stopHandshakeWatch],
+    [loadSelectedDeviceDetails, stopHandshakeWatch],
   );
 
   const setLanguage = useCallback(
@@ -324,11 +359,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setGroup = useCallback(
     async (next: Group) => {
       await apiJson("POST", "/api/group", csrfRef.current, { group: next });
+      stopHandshakeWatch(true);
+      selectedIdRef.current = null;
       setGroupState(next);
       await loadDevices();
       toast(t(lang, "group_updated"));
     },
-    [lang, loadDevices, toast],
+    [lang, loadDevices, toast, stopHandshakeWatch],
   );
 
   const setTheme = useCallback((next: ThemeMode) => {
@@ -348,10 +385,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return new Promise<boolean>((resolve) => {
       apiJson<{ op_id: string }>("POST", "/api/health/check", csrfRef.current, {})
         .then((res) => {
-          openOperation<{ tunnel: TunnelSnapshot }>(res.op_id, {
+          openOperation<{ tunnel: TunnelSnapshot; versions: ServerVersions }>(res.op_id, {
             onDone: (data) => {
               setHealthBusy(false);
               setTunnel(data.tunnel);
+              setVersions(data.versions);
               resolve(Boolean(data.tunnel?.verified));
             },
             onError: async (err) => {
@@ -370,31 +408,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, [loadState, openOperation]);
 
-  const refreshDevices = useCallback(async () => {
-    setRefreshBusy(true);
+  const refreshDevices = useCallback(async (silent = false) => {
+    if (!silent) { setRefreshBusy(true); setSyncProgress(""); }
     try {
-      const res = await apiJson<{ op_id: string }>(
-        "POST",
-        "/api/devices/refresh",
-        csrfRef.current,
-        {},
-      );
-      openOperation(res.op_id, {
-        onDone: async () => {
-          setRefreshBusy(false);
-          await loadDevices();
+      const res = await apiJson<{ op_id?: string }>("POST", "/api/sync", csrfRef.current, { silent });
+      if (!res.op_id) { if (!silent) setRefreshBusy(false); return; }
+      const handlers: OperationHandlers<{ skipped?: boolean }> = {
+        onProgress: (p) => { if (!silent) setSyncProgress(p.label); },
+        onDone: async (data) => {
+          if (!silent) { setRefreshBusy(false); setSyncProgress(""); }
+          if (!data.skipped) await loadState(true);
         },
-        onError: (err) => {
-          setRefreshBusy(false);
-          toast(err?.title || "Error");
+        onError: async (err) => {
+          if (!silent) {
+            setRefreshBusy(false); setSyncProgress(""); toast(err.title || "Error");
+            await loadState(true);
+          }
         },
-      });
+      };
+      if (silent) {
+        syncStream.current?.close();
+        syncStream.current = openOperationStream(res.op_id, handlers);
+      } else {
+        openOperation(res.op_id, handlers);
+      }
     } catch (err) {
-      setRefreshBusy(false);
-      const e = err as { data?: FriendlyError };
-      toast(e?.data?.title || "Error");
+      if (!silent) {
+        setRefreshBusy(false);
+        toast((err as { data?: FriendlyError }).data?.title || "Error");
+      }
     }
-  }, [loadDevices, openOperation, toast]);
+  }, [loadState, openOperation, toast]);
 
   const startHandshakeWatch = useCallback(
     async (deviceId: string) => {
@@ -471,9 +515,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let hb: EventSource | null = null;
 
     loadState(location !== "/")
-      .then(() => {
+      .then((state) => {
         if (cancelled) return;
         setBooting(false);
+        if (state.configured && state.app_key_enrolled) void refreshDevices(true);
         hb = openHeartbeatStream(() => closedRef.current);
       })
       .catch((err) => {
@@ -485,6 +530,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       hb?.close();
+      syncStream.current?.close();
     };
     // Boot once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -505,6 +551,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         tunnel,
         ownerAvailable,
         appKeyEnrolled,
+        versions, groupCounts, dns, defaultSni, selectedXray, syncProgress,
         devices,
         gatewaySynced,
         selectedDeviceId,

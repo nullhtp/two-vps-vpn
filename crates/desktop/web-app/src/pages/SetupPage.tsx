@@ -52,6 +52,7 @@ export function SetupPage() {
   const {
     csrfToken,
     configured,
+    defaultSni,
     hosts,
     lang,
     tr,
@@ -80,6 +81,7 @@ export function SetupPage() {
       password: "",
     },
     ssh_config: hosts?.ssh_config || "",
+    sni: defaultSni,
     enroll_key: true,
   }));
 
@@ -232,7 +234,8 @@ export function SetupPage() {
       });
     } catch (err) {
       const apiErr = err as ApiError;
-      setError(apiErr?.data || { title: "Error" });
+      if (apiErr?.data?.field_errors) setFieldErrors(apiErr.data.field_errors);
+      else setError(apiErr?.data || { title: "Error" });
       setStep("form");
     }
   };
@@ -281,6 +284,7 @@ export function SetupPage() {
             </div>
 
             <Disclosure summary={tr("review_ports_toggle")}>
+              <p className="text-xs mb-1">SNI · {plan.sni}</p>
               <pre className="m-0 whitespace-pre-wrap font-mono text-xs text-muted-foreground">
                 {`A: TCP ${p.a_tcp}, UDP ${p.a_udp}, Relay TCP ${p.relay_tcp}, Relay UDP ${p.relay_udp}\nB: TCP ${p.b_tcp}, UDP ${p.b_udp}\nIPv6: UDP ${p.transit}`}
               </pre>
@@ -577,6 +581,14 @@ export function SetupPage() {
             <hr className="border-0 border-t border-border m-0" />
             {renderServerBlock("B", tr("server_b_title"))}
           </div>
+
+          <Disclosure summary={tr("sni_title")} open={fieldErrorFor("A", "sni") ? true : undefined}>
+            <Label htmlFor="setup-sni">{tr("sni_field")}</Label>
+            <Input id="setup-sni" value={draft.sni ?? defaultSni} autoCapitalize="none" spellCheck={false}
+              error={Boolean(fieldErrorFor("A", "sni"))} aria-describedby="sni-help"
+              onChange={(e) => setDraft(prev => ({ ...prev, sni: e.target.value }))} />
+            <p id="sni-help" className="text-xs text-muted-foreground mt-1">{fieldErrorFor("A", "sni") || tr("sni_hint")}</p>
+          </Disclosure>
 
           <div className="flex items-center justify-between gap-4 rounded-xl border border-border bg-muted/40 px-4 py-3">
             <div className="flex flex-col gap-0.5">

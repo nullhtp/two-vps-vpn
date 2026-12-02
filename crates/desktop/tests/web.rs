@@ -127,6 +127,16 @@ fn seed_configured_store(store: &Store) -> (Hosts, DeviceName) {
     vpn_platform::store::write_json(&guest_dir.join("name.json"), &phone.as_str()).unwrap();
     (hosts, phone)
 }
+#[cfg(unix)]
+#[test]
+fn web_operations_against_an_isolated_pair() {
+    let status = std::process::Command::new("python3")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/web_ops.py"))
+        .arg(env!("CARGO_BIN_EXE_VPNAccess"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
 
 #[test]
 fn enforces_host_origin_session_and_csrf_security() {
@@ -431,6 +441,127 @@ fn offline_devices_qr_sharing_setup_validation_and_backup_roundtrip() {
             .len(),
         1
     );
+}
+
+#[test]
+fn upgraded_access_settings_and_share_downloads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().join("state"));
+    let (hosts, phone) = seed_configured_store(&store);
+    let stack = Stack {
+        store,
+        hosts,
+        batch: false,
+    };
+    let port = 43214;
+    let app = Arc::new(WebApp::new(&stack, port, WebConfig::default()).unwrap());
+    let request = |method, path: &str, body| call(&app, authed(&app, method, path, port, body));
+    let json = |res: HttpResponse| -> Value {
+        assert_eq!(res.status, 200);
+        serde_json::from_slice(&res.body).unwrap()
+    };
+    let guest = stack.guest_file(Group::Direct, &phone);
+    let owner = stack.area(Group::Direct).join("profiles");
+    let manifest = fs::read(stack.root().join("deployment.json")).unwrap();
+    fs::copy(&guest, owner.join("A-AmneziaVPN.conf")).unwrap();
+    let base = format!("/api/devices/{}", phone.key_id());
+    assert!(json(request("GET", &format!("{base}/qr"), None))["xray"].is_null());
+    for path in [guest.with_file_name("Xray.txt"), owner.join("A-Xray.txt")] {
+        fs::write(path, "vless://test@vpn.example:443?sni=example.org\n").unwrap();
+    }
+    for path in [format!("{base}/qr"), "/api/owner/qr".into()] {
+        let payload = json(request("GET", &path, None));
+        assert!(payload["qr"]["share_link"]
+            .as_str()
+            .unwrap()
+            .starts_with("vpn://"));
+        assert!(payload["xray"]["qr_svg"]
+            .as_str()
+            .unwrap()
+            .starts_with("<svg"));
+    }
+    assert_eq!(
+        request("GET", &format!("{base}/download/xray"), None).status,
+        200
+    );
+    let chosen = "94.140.14.14, 94.140.15.15";
+    json(request(
+        "POST",
+        "/api/settings/dns",
+        Some(serde_json::json!({"dns":chosen})),
+    ));
+    assert_eq!(
+        request(
+            "POST",
+            "/api/settings/dns",
+            Some(serde_json::json!({"dns":"bad"}))
+        )
+        .status,
+        422
+    );
+    assert_eq!(
+        json(request("GET", "/api/settings/dns", None))["dns"],
+        chosen
+    );
+    assert_eq!(
+        fs::read(stack.root().join("deployment.json")).unwrap(),
+        manifest
+    );
+    assert!(
+        String::from_utf8(request("GET", &format!("{base}/download/conf"), None).body)
+            .unwrap()
+            .contains(chosen)
+    );
+    let zip = request(
+        "POST",
+        "/api/devices/batch-zip",
+        Some(serde_json::json!({"ids":[phone.key_id()],"group":"direct"})),
+    );
+    assert_eq!(zip.status, 200);
+    assert!(zip.body.starts_with(b"PK\x03\x04"));
+    for name in ["VPN.conf", "Setup.html", "Xray.txt"] {
+        assert!(zip.body.windows(name.len()).any(|w| w == name.as_bytes()));
+    }
+    assert_eq!(
+        json(request(
+            "POST",
+            "/api/sync",
+            Some(serde_json::json!({"silent":true}))
+        ))["skipped"],
+        true
+    );
+    assert_eq!(
+        request(
+            "POST",
+            "/api/alerts",
+            Some(serde_json::json!({"enabled":true,"webhook":"http://example.org"}))
+        )
+        .status,
+        422
+    );
+    assert_eq!(
+        request(
+            "POST",
+            "/api/servers/rollback",
+            Some(serde_json::json!({"confirmed":false}))
+        )
+        .status,
+        400
+    );
+    for endpoint in ["/api/setup/preflight", "/api/setup/install"] {
+        let res = request(
+            "POST",
+            endpoint,
+            Some(
+                serde_json::json!({"a":{"address":"a.example"},"b":{"address":"b.example"},"sni":"127.0.0.1"}),
+            ),
+        );
+        assert_eq!(res.status, 422);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&res.body).unwrap()["field_errors"][0]["field"],
+            "sni"
+        );
+    }
 }
 
 #[test]

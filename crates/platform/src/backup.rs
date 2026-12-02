@@ -59,14 +59,14 @@ fn allowed(s: &str) -> bool {
                 && DeviceName::parse(device.trim_start_matches('_'))
                     .is_ok_and(|n| n.filename(true) == *device || n.as_str() == *device)
         }
-        ["containers", pair, "deployment.json" | "group.json"] => hex_id(pair, 24),
+        ["containers", pair, "deployment.json" | "group.json" | "dns.json"] => hex_id(pair, 24),
         ["containers", pair, "direct" | "original", "keys", id] => {
             hex_id(pair, 24) && idfile(id, 64)
         }
         ["containers", pair, "direct" | "original", "profiles", file] => {
             hex_id(pair, 24) && owner(file)
         }
-        ["containers", pair, "direct" | "original", "guests", id, "VPN.conf" | "name.json"] => {
+        ["containers", pair, "direct" | "original", "guests", id, "VPN.conf" | "name.json" | "Xray.txt"] => {
             hex_id(pair, 24) && hex_id(id, 64)
         }
         _ => false,
@@ -95,6 +95,13 @@ fn safe(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(p)
 }
 fn sanitized(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if name.ends_with("/dns.json") {
+        let dns: String = serde_json::from_slice(&bytes)?;
+        return Ok(serde_json::to_vec(&vpn_domain::profile::client_dns(&dns)?)?);
+    }
+    if name.ends_with("/Xray.txt") {
+        vpn_domain::profile::vless_uri(std::str::from_utf8(&bytes)?)?;
+    }
     if name.ends_with("/name.json") {
         let label: String = serde_json::from_slice(&bytes)?;
         let device = DeviceName::parse(&label)?;
@@ -587,6 +594,14 @@ pub fn restore_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_invalid_guest_links_and_dns_settings() {
+        assert!(sanitized("guests/id/Xray.txt", b"vless://u@a:443\nextra".to_vec()).is_err());
+        for dns in ["", "8.8.8.8, garbage", "1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4"] {
+            assert!(sanitized("pair/dns.json", serde_json::to_vec(dns).unwrap()).is_err());
+        }
+    }
 
     #[test]
     fn old_archives_recover_one_pair_and_ask_when_aliases_are_ambiguous() {

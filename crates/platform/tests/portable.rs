@@ -50,6 +50,9 @@ fn portable_profiles_follow_the_pair_when_the_ssh_file_moves() {
     let profile = root.join("original/guests").join(phone.key_id());
     store::write_json(&profile.join("name.json"), &phone.as_str()).unwrap();
     store::atomic(&profile.join("VPN.conf"), b"test profile").unwrap();
+    let xray = b"vless://guest@vpn.example:443?security=reality\n";
+    store::atomic(&profile.join("Xray.txt"), xray).unwrap();
+    store::write_json(&root.join("dns.json"), &"94.140.14.14, 94.140.15.15").unwrap();
     source.remember_export_folder(tmp.path()).unwrap();
     source.remember_backup_folder(tmp.path()).unwrap();
     let archive = tmp.path().join("move.tvpn");
@@ -76,6 +79,13 @@ fn portable_profiles_follow_the_pair_when_the_ssh_file_moves() {
         Some(phone.as_str())
     );
     assert_eq!(fs::read(saved.join("VPN.conf")).unwrap(), b"test profile");
+    assert_eq!(fs::read(saved.join("Xray.txt")).unwrap(), xray);
+    assert_eq!(
+        store::load::<String>(&dest.root().join("containers").join(&id).join("dns.json"))
+            .unwrap()
+            .as_deref(),
+        Some("94.140.14.14, 94.140.15.15")
+    );
     let replacement = tmp.path().join("new-ssh.conf");
     fs::write(&replacement, b"").unwrap();
     // Simulate the hosts.json an older controller left after importing this archive.

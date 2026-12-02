@@ -30,13 +30,26 @@ export interface StateResponse {
   tunnel: TunnelSnapshot | null;
   owner_available: boolean;
   app_key_enrolled: boolean;
+  versions: ServerVersions;
+  group_counts: Record<Group, number>;
+  dns: string;
+  default_sni: string;
 }
+
+export interface ServerVersions { a: string | null; b: string | null; bundled: string }
+export interface AlertStatus { enabled: boolean; webhook: boolean; failures: number; incident: boolean }
+export type ServerAlerts = Record<"a" | "b", AlertStatus>;
+export interface XrayQr { link: string; qr_svg: string }
 
 export interface DeviceItem {
   id: string;
   name: string;
   owner: boolean;
   local_available: boolean;
+  gateway_known: boolean;
+  public: string | null;
+  rx_bytes?: number;
+  tx_bytes?: number;
   seen: number | null;
   duplicate_source?: "local" | "gateway" | null;
 }
@@ -71,6 +84,7 @@ export interface AuthPrompt {
 }
 
 export interface PreflightPlan {
+  sni: string;
   a_ip: string;
   b_ip: string;
   ports: {
@@ -92,6 +106,7 @@ export interface ServerDraft {
 }
 
 export interface SetupDraft {
+  sni?: string;
   a: ServerDraft;
   b: ServerDraft;
   ssh_config: string;
@@ -117,6 +132,7 @@ export interface BackupPair {
 }
 
 export interface BatchIssuedItem {
+  public?: string;
   id: string;
   name: string;
 }

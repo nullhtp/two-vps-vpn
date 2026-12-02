@@ -3,6 +3,16 @@ use anyhow::{bail, ensure, Context, Result};
 use std::net::IpAddr;
 use url::Url;
 
+pub fn validate_webhook(input: &str) -> Result<()> {
+    ensure!(
+        input.starts_with("https://")
+            && !input.chars().any(|c| c.is_whitespace() || c.is_control())
+            && Url::parse(input).is_ok_and(|u| u.has_host() && u.scheme() == "https"),
+        "Use a valid HTTPS webhook URL"
+    );
+    Ok(())
+}
+
 pub fn destination(input: &str) -> Result<String> {
     let text = input.trim();
     ensure!(

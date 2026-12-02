@@ -52,6 +52,50 @@ pub fn map_error(error: &anyhow::Error, role: Option<Role>, l: Language) -> Frie
                 "Вы можете повторить попытку в любой момент.",
             ),
         )
+    } else if lower.contains("ipv4 dns") {
+        (
+            "client_dns",
+            l.pick("Check the DNS addresses", "Проверьте адреса DNS"),
+            l.pick(
+                "Enter one to three IPv4 addresses separated by commas.",
+                "Введите от одного до трёх IPv4-адресов через запятую.",
+            ),
+            l.pick(
+                "For example, 1.1.1.1, 8.8.8.8.",
+                "Например, 1.1.1.1, 8.8.8.8.",
+            ),
+        )
+    } else if lower.contains("https webhook") {
+        (
+            "webhook",
+            l.pick("Check the webhook URL", "Проверьте адрес вебхука"),
+            l.pick(
+                "Monitoring alerts need a complete HTTPS URL.",
+                "Для отправки уведомлений нужен полный HTTPS-адрес.",
+            ),
+            l.pick(
+                "Paste the HTTPS webhook address from your notification service.",
+                "Вставьте HTTPS-адрес вебхука из сервиса уведомлений.",
+            ),
+        )
+    } else if lower.contains("device identity changed")
+        || lower.contains("gateway identity changed")
+        || lower.contains("identity could not be verified")
+        || lower.contains("device key changed")
+        || lower.contains("device group changed")
+    {
+        (
+            "device_changed",
+            l.pick("Check the device identity", "Проверьте устройство"),
+            l.pick(
+                "The current device or group differs from the selection.",
+                "Текущее устройство или группа отличаются от выбранных.",
+            ),
+            l.pick(
+                "Sync Devices, then select the gateway entry and verify its key again.",
+                "Синхронизируйте устройства, выберите запись со шлюза и снова проверьте ключ.",
+            ),
+        )
     } else if lower.contains("permission denied")
         || lower.contains("authentication failed")
         || lower.contains("administrator authentication required")
@@ -167,12 +211,12 @@ pub fn map_error(error: &anyhow::Error, role: Option<Role>, l: Language) -> Frie
             "docker",
             l.pick("Docker could not be prepared", "Не удалось подготовить Docker"),
             l.pick(
-                "Automatic Docker installation only works on Ubuntu. On other Linux systems, install Docker and Docker Compose v2 manually.",
-                "Автоустановка Docker работает только на Ubuntu. На других системах установите Docker и Docker Compose v2 вручную.",
+                "Automatic Docker installation supports Ubuntu and Debian 12/13. On other Linux systems, install Docker and Docker Compose v2 manually.",
+                "Автоустановка Docker поддерживает Ubuntu и Debian 12/13. На других системах установите Docker и Docker Compose v2 вручную.",
             ),
             l.pick(
-                "Use Ubuntu 22.04/24.04 or install Docker Engine on the server.",
-                "Используйте Ubuntu 22.04/24.04 или установите Docker Engine на сервере.",
+                "Use Ubuntu or Debian 12/13, or install Docker Engine on the server.",
+                "Используйте Ubuntu или Debian 12/13 либо установите Docker Engine на сервере.",
             ),
         )
     } else if lower.contains("decrypt")
@@ -231,6 +275,13 @@ mod tests {
     fn maps_errors_to_bilingual_friendly_messages() {
         let cases = [
             (anyhow!(AuthCancelled), None, "cancelled"),
+            (anyhow!("Invalid IPv4 DNS address"), None, "client_dns"),
+            (anyhow!("Use a valid HTTPS webhook URL"), None, "webhook"),
+            (
+                anyhow!("Gateway identity changed. Refresh devices."),
+                None,
+                "device_changed",
+            ),
             (
                 anyhow!("Permission denied (publickey,password) on B"),
                 Some(Role::B),

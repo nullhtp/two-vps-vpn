@@ -275,6 +275,8 @@ impl Devices {
                 name: name.to_string(),
                 public: public.clone(),
                 seen: 0,
+                rx_bytes: None,
+                tx_bytes: None,
                 owner: false,
             });
             let row = self
@@ -603,6 +605,8 @@ mod tests {
             public: public.into(),
             owner: false,
             seen: 100,
+            rx_bytes: None,
+            tx_bytes: None,
         };
         let mut devices = Devices::default();
         devices.record_refresh(&stack, g, Ok(vec![peer("old")]))?;

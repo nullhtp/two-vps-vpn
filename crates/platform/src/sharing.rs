@@ -1,5 +1,5 @@
 use crate::store::{atomic, private_dir};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use qrcode::{EcLevel, QrCode};
 use serde::Serialize;
 use std::{
@@ -9,7 +9,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 use vpn_domain::{
-    profile::{amnezia_payload, qr_chunks, share_link},
+    profile::{amnezia_payload, qr_chunks, share_link, vless_uri},
     DeviceName, Language,
 };
 
@@ -117,15 +117,7 @@ pub fn qr_bundle(source: &Path, name: &DeviceName, lang: Language) -> Result<QrB
     let parts = qr_chunks(&payload)?;
     let mut chunks = Vec::with_capacity(parts.len());
     for part in &parts {
-        let svg = QrCode::with_error_correction_level(part.as_bytes(), EcLevel::L)?
-            .render::<qrcode::render::svg::Color>()
-            .module_dimensions(7, 7)
-            .build();
-        let svg = svg
-            .get(svg.find("<svg").context("Invalid SVG")?..)
-            .context("Invalid SVG")?
-            .to_owned();
-        chunks.push(svg);
+        chunks.push(qr_svg(part)?);
     }
     Ok(QrBundle {
         name: name.as_str().to_owned(),
@@ -133,6 +125,82 @@ pub fn qr_bundle(source: &Path, name: &DeviceName, lang: Language) -> Result<QrB
         instructions: qr_instructions(lang).to_owned(),
         chunks,
     })
+}
+
+fn qr_svg(text: &str) -> Result<String> {
+    let svg = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L)?
+        .render::<qrcode::render::svg::Color>()
+        .module_dimensions(7, 7)
+        .build();
+    Ok(svg[svg.find("<svg").context("Invalid SVG")?..].to_owned())
+}
+
+pub fn vless_qr_svg(link: &str) -> Result<String> {
+    qr_svg(vless_uri(link)?)
+}
+
+pub fn read_xray_link(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(raw) => Ok(Some(vless_uri(&raw)?.to_owned())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Write a ZIP32 archive with UTF-8 filenames and uncompressed entries.
+pub fn store_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    let count = u16::try_from(entries.len())?;
+    let mut files = Vec::new();
+    let mut directory = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    for (name, data) in entries {
+        ensure!(
+            !name.contains(['\\', ':'])
+                && !name.chars().any(char::is_control)
+                && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                && names.insert(name),
+            "Invalid or duplicate ZIP filename"
+        );
+        let name_len = u16::try_from(name.len())?;
+        let offset = u32::try_from(files.len())?;
+        let size = u32::try_from(data.len())?;
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+
+        // These fields are identical in the local and central file headers.
+        let mut header = Vec::with_capacity(26);
+        for field in [20u16, 0x0800, 0, 0, 0x0021] {
+            header.extend(field.to_le_bytes()); // version, UTF-8, STORE, midnight, 1980-01-01
+        }
+        for field in [crc.sum(), size, size] {
+            header.extend(field.to_le_bytes());
+        }
+        header.extend(name_len.to_le_bytes());
+        header.extend(0u16.to_le_bytes()); // extra field length
+        files.extend(b"PK\x03\x04");
+        files.extend(&header);
+        files.extend(name.as_bytes());
+        files.extend(data);
+
+        directory.extend(b"PK\x01\x02");
+        directory.extend(20u16.to_le_bytes()); // creator version
+        directory.extend(header);
+        directory.extend([0u8; 10]); // no comment, disk number, or file attributes
+        directory.extend(offset.to_le_bytes());
+        directory.extend(name.as_bytes());
+    }
+    let start = u32::try_from(files.len())?;
+    let length = u32::try_from(directory.len())?;
+    start.checked_add(length).context("ZIP archive too large")?;
+    files.extend(directory);
+    files.extend(b"PK\x05\x06");
+    for field in [0u16, 0, count, count] {
+        files.extend(field.to_le_bytes());
+    }
+    files.extend(length.to_le_bytes());
+    files.extend(start.to_le_bytes());
+    files.extend(0u16.to_le_bytes());
+    Ok(files)
 }
 
 pub fn messenger_text(name: &DeviceName, lang: Language) -> String {
@@ -176,6 +244,14 @@ pub fn recipient_card_html(source: &Path, name: &DeviceName, lang: Language) -> 
             i + 1
         ));
     }
+    let fallback = if let Some(link) = read_xray_link(&source.with_file_name("Xray.txt"))? {
+        format!(r#"<details class="card"><summary>VLESS/REALITY (TCP)</summary><p>{}</p><div class="qr-box">{}</div><p><code>{}</code></p></details>"#,
+            lang.pick("If UDP is blocked, scan this code in a VLESS/XHTTP client or copy the link.",
+                "Если UDP заблокирован, отсканируйте код в клиенте VLESS/XHTTP или скопируйте ссылку."),
+            vless_qr_svg(&link)?, escape_html(&link))
+    } else {
+        String::new()
+    };
     Ok(format!(
         r#"<!doctype html>
 <html lang="{html_lang}">
@@ -259,6 +335,8 @@ li {{ margin: 8px 0; }}
 }}
 .qr-box svg {{ display: block; max-width: 240px; width: 100%; height: auto; }}
 .qr-step {{ margin-top: 8px; font-weight: 600; font-size: 14px; color: var(--muted); }}
+summary {{ cursor: pointer; font-weight: 600; }}
+code {{ overflow-wrap: anywhere; user-select: all; }}
 </style>
 </head>
 <body>
@@ -288,6 +366,7 @@ li {{ margin: 8px 0; }}
     </ol>
     <div class="qr-grid">{figures}</div>
   </section>
+  {fallback}
 </main>
 </body>
 </html>
@@ -393,8 +472,32 @@ mod tests {
         assert!(html.contains("https://apps.apple.com/app/amneziavpn/id1600529900"));
         assert!(html.contains("https://play.google.com/store/apps/details?id=org.amnezia.vpn"));
         assert!(html.contains("https://amnezia.org/ru/downloads"));
+        assert!(!html.contains("<details"));
+        fs::write(
+            tmp.path().join("Xray.txt"),
+            "vless://guest@vpn.example:443?sni=example.org&mode=auto\n",
+        )
+        .unwrap();
+        let card = recipient_card_html(&conf, &name, Language::En).unwrap();
+        assert!(card.contains("<details") && card.contains("VLESS/REALITY (TCP)"));
+        assert!(card.contains("&amp;mode=auto") && !card.contains("<script"));
+        assert!(vless_qr_svg("vless://a@b:443\nvless://c@d:443").is_err());
 
         let msg_en = messenger_text(&name, Language::En);
         assert!(msg_en.contains("AmneziaVPN") && msg_en.contains("https://amnezia.org/downloads"));
+    }
+
+    #[test]
+    fn zip_offsets_sizes_and_crc_match_the_payload() {
+        let zip = store_zip(&[("Phone/VPN.conf".into(), b"123456789".to_vec())]).unwrap();
+        assert_eq!(&zip[..4], b"PK\x03\x04");
+        assert_eq!(&zip[14..18], &0xcbf43926u32.to_le_bytes());
+        assert_eq!(&zip[18..22], &9u32.to_le_bytes());
+        let end = zip.len() - 22;
+        let start = u32::from_le_bytes(zip[end + 16..end + 20].try_into().unwrap()) as usize;
+        assert_eq!(&zip[start - 9..start], b"123456789");
+        assert_eq!(&zip[start..start + 4], b"PK\x01\x02");
+        assert_eq!(&zip[start + 46..end], b"Phone/VPN.conf");
+        assert!(store_zip(&[("../outside".into(), vec![])]).is_err());
     }
 }

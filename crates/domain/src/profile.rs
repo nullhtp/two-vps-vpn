@@ -122,10 +122,47 @@ pub fn reality_link(endpoint: &str, sni: &str, server: &Value, tag: &str) -> Res
             ("mode", "auto"),
         ])
         .finish();
+    let tag = form_urlencoded::byte_serialize(tag.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
     Ok(format!(
         "vless://{}@{endpoint}?{query}#{tag}\n",
         text(server, "uuid")?
     ))
+}
+pub fn vless_uri(text: &str) -> Result<&str> {
+    let link = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    ensure!(
+        link.starts_with("vless://") && !link.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "Invalid VLESS link"
+    );
+    let parsed = url::Url::parse(link).context("Invalid VLESS link")?;
+    ensure!(
+        parsed.has_host() && !parsed.username().is_empty() && parsed.port().is_some(),
+        "Invalid VLESS endpoint"
+    );
+    Ok(link)
+}
+pub const DEFAULT_DNS: &str = "1.1.1.1, 8.8.8.8";
+pub fn client_dns(input: &str) -> Result<String> {
+    let fields: Vec<_> = input.split(',').collect();
+    ensure!(
+        (1..=3).contains(&fields.len()),
+        "Enter one to three IPv4 DNS addresses"
+    );
+    fields
+        .iter()
+        .map(|s| {
+            s.trim()
+                .parse::<std::net::Ipv4Addr>()
+                .map(|ip| ip.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|ips| ips.join(", "))
+        .context("Invalid IPv4 DNS address")
 }
 pub fn sections(conf: &str) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
     let mut result = BTreeMap::<String, BTreeMap<String, String>>::new();

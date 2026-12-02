@@ -40,11 +40,37 @@ manage() {
     install-docker)
       if ! docker info >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
         . /etc/os-release
-        test "$ID" = ubuntu || return 2
         export DEBIAN_FRONTEND=noninteractive
-        if command -v docker >/dev/null; then
-          if ! docker compose version >/dev/null 2>&1; then apt-get update -qq && apt-get install -y docker-compose-v2 || return 1; fi
-        else apt-get update -qq && apt-get install -y docker.io docker-compose-v2 || return 1; fi
+        case "$ID" in
+          ubuntu) engine=docker.io; plugin=docker-compose-v2 ;;
+          debian)
+            case "${VERSION_CODENAME:-}" in
+              bookworm|trixie) ;;
+              *) echo "Use Debian 12/13, Ubuntu, or install Docker Engine and Compose manually." >&2; return 2 ;;
+            esac
+            engine=docker-ce
+            plugin=docker-compose-plugin
+            ;;
+          *) echo "Use Ubuntu or Debian 12/13, or install Docker Engine and Compose manually." >&2; return 2 ;;
+        esac
+        if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
+          apt-get update -qq || return 1
+          if test "$ID" = debian && ! apt-cache show docker-compose-plugin >/dev/null 2>&1; then
+            apt-get install -y --no-remove ca-certificates curl || return 1
+            install -d -m 755 /etc/apt/keyrings || return 1
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' https://download.docker.com/linux/debian/gpg -o "$work/docker.asc" || return 1
+            install -m 644 "$work/docker.asc" /etc/apt/keyrings/vpn-access-docker.asc || return 1
+            arch=$(dpkg --print-architecture) || return 1
+            printf 'deb [arch=%s signed-by=/etc/apt/keyrings/vpn-access-docker.asc] https://download.docker.com/linux/debian %s stable\n' "$arch" "$VERSION_CODENAME" > "$work/docker.list"
+            install -m 644 "$work/docker.list" /etc/apt/sources.list.d/vpn-access-docker.list || return 1
+            apt-get update -qq || return 1
+          fi
+          if command -v docker >/dev/null; then
+            apt-get install -y --no-remove "$plugin" || return 1
+          else
+            apt-get install -y --no-remove "$engine" "$plugin" || return 1
+          fi
+        fi
         systemctl enable --now docker || return 1
       fi
       docker info --format '{{.ServerVersion}}' && docker compose version --short ;;
@@ -61,6 +87,7 @@ manage() {
       owned && compose run --rm --no-deps -T --entrypoint xray gateway run -test -config /etc/vpn-xray/config.json &&
       docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --user 65533:65533 -v "$stack/relay.conf:/etc/vpn-relay.conf:ro" --entrypoint nginx "$image" -t -e stderr -c /etc/vpn-relay.conf ;;
     rpc) owned && compose exec -T gateway vpn-node rpc < "$work/in" ;;
+    reload-xray) owned && compose restart xray ;;
     up) owned && compose up --detach --wait --wait-timeout 300 ;;
     status) owned && compose ps --format json ;;
     down) owned && compose down --timeout 20 ;;

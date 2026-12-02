@@ -50,6 +50,7 @@ impl DeviceProfile {
         }
         let path = stack.area(g).join("guests").join(&self.id).join("VPN.conf");
         ensure!(path.is_file(), "The saved profile is no longer available");
+        stack.apply_saved_dns(&path)?;
         Ok(path)
     }
     pub fn export(&self, stack: &Stack, g: Group, target: &Path) -> Result<()> {
@@ -72,6 +73,26 @@ impl DeviceProfile {
         let _lock = stack.store.lock()?;
         sharing::recipient_card_html(&self.file(stack, g)?, &self.name, l)
     }
+    pub fn guest_xray_link(&self, stack: &Stack, g: Group) -> Result<Option<String>> {
+        let _lock = stack.store.lock()?;
+        sharing::read_xray_link(&self.file(stack, g)?.with_file_name("Xray.txt"))
+    }
+}
+
+pub fn next_free_batch_start<'a>(
+    prefix: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Result<u64> {
+    let prefix = format!("{}-", DeviceName::parse(prefix)?.folded());
+    let last = names
+        .filter_map(|name| {
+            let name = DeviceName::parse(name).ok()?.folded();
+            name.strip_prefix(&prefix)?.parse::<u64>().ok()
+        })
+        .max()
+        .unwrap_or(0);
+    last.checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("The last device number is too large"))
 }
 
 fn legacy_name(dir: &Path, id: &str) -> Option<DeviceName> {
@@ -92,6 +113,28 @@ fn legacy_name(dir: &Path, id: &str) -> Option<DeviceName> {
     None
 }
 impl Stack {
+    pub fn batch_archive(
+        &self,
+        g: Group,
+        profiles: &[&DeviceProfile],
+        l: Language,
+    ) -> Result<Vec<u8>> {
+        let _lock = self.store.lock()?;
+        let mut entries = Vec::new();
+        for profile in profiles {
+            let conf = profile.file(self, g)?;
+            let folder = profile.name.filename(true);
+            entries.push((format!("{folder}/VPN.conf"), fs::read(&conf)?));
+            entries.push((
+                format!("{folder}/Setup.html"),
+                sharing::recipient_card_html(&conf, &profile.name, l)?.into_bytes(),
+            ));
+            if let Some(link) = sharing::read_xray_link(&conf.with_file_name("Xray.txt"))? {
+                entries.push((format!("{folder}/Xray.txt"), link.into_bytes()));
+            }
+        }
+        sharing::store_zip(&entries)
+    }
     pub fn saved_devices(&self, g: Group, l: Language) -> Result<Vec<DeviceProfile>> {
         let _lock = self.store.lock()?;
         let entries = match fs::read_dir(self.area(g).join("guests")) {
@@ -141,5 +184,25 @@ impl Stack {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn next_batch_follows_existing_numbers_including_case_variants() {
+        assert_eq!(
+            next_free_batch_start(
+                "Guest",
+                ["guest-01", "Guest-02", "Other-10", "Guest-phone"].into_iter()
+            )
+            .unwrap(),
+            3
+        );
+        assert_eq!(next_free_batch_start("New", std::iter::empty()).unwrap(), 1);
+        assert!(
+            next_free_batch_start("Guest", ["Guest-18446744073709551615"].into_iter()).is_err()
+        );
     }
 }

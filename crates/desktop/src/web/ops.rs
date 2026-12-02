@@ -200,6 +200,16 @@ impl OperationHub {
 
 type SeededPasswords = Mutex<Vec<((Role, AuthKind), Zeroizing<String>)>>;
 
+pub struct SilentPrompt;
+impl Prompt for SilentPrompt {
+    fn use_askpass(&self) -> bool {
+        true
+    }
+    fn ask(&self, _: AuthRequest) -> Result<AuthDecision> {
+        Err(vpn_platform::ssh::AuthCancelled.into())
+    }
+}
+
 pub struct WebPrompt {
     hub: Arc<OperationHub>,
     op: Arc<OperationRecord>,

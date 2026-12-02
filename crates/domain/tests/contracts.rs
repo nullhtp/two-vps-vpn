@@ -2,10 +2,27 @@ use flate2::read::ZlibDecoder;
 use std::{io::Read, path::PathBuf};
 use vpn_domain::{
     batch_names, compose,
-    deployment::{Deployment, PublicNode, FORMAT},
+    deployment::{Deployment, Device, PublicNode, FORMAT},
     keys::KeyPair,
     profile, DeviceName, Hosts, Role,
 };
+#[test]
+fn device_traffic_is_optional_on_the_wire() {
+    let legacy = serde_json::json!({"name":"Phone","public":"key","owner":false,"seen":3});
+    let device: Device = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!((device.rx_bytes, device.tx_bytes), (None, None));
+    assert_eq!(serde_json::to_value(device).unwrap(), legacy);
+
+    let mut current = legacy;
+    current["rx_bytes"] = 0.into();
+    current["tx_bytes"] = u64::MAX.into();
+    let device: Device = serde_json::from_value(current.clone()).unwrap();
+    assert_eq!(
+        (device.rx_bytes, device.tx_bytes),
+        (Some(0), Some(u64::MAX))
+    );
+    assert_eq!(serde_json::to_value(device).unwrap(), current);
+}
 #[test]
 fn v1_names_and_fingerprints() {
     let hosts = Hosts {

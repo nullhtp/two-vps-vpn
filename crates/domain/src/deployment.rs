@@ -38,6 +38,11 @@ pub struct Deployment {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dedicated_bridge: bool,
 }
+pub fn valid_server_name(name: &str) -> bool {
+    destination(name).is_ok_and(|normalized| normalized == name)
+        && name.contains('.')
+        && name.parse::<std::net::IpAddr>().is_err()
+}
 impl Deployment {
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -73,12 +78,7 @@ impl Deployment {
             "Conflicting entry ports"
         );
         for name in [&self.sni, self.server_name(Role::A)] {
-            ensure!(
-                destination(name)? == name
-                    && name.contains('.')
-                    && name.parse::<std::net::IpAddr>().is_err(),
-                "Invalid REALITY server name"
-            );
+            ensure!(valid_server_name(name), "Invalid REALITY server name");
         }
         Ok(())
     }
@@ -135,6 +135,10 @@ pub struct Device {
     pub public: String,
     pub owner: bool,
     pub seen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_bytes: Option<u64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Access {

@@ -12,12 +12,12 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use vpn_application::Stack;
+use vpn_application::{Pair, Stack};
 use vpn_domain::{
     deployment::{Deployment, Device},
     keys::random,
@@ -47,6 +47,15 @@ pub struct TunnelSnapshot {
     pub details: String,
 }
 
+struct PendingPreflight {
+    hosts: Hosts,
+    deployment: Deployment,
+    sni: String,
+    enroll_key: bool,
+    pair: Pair,
+    created_at: Instant,
+}
+
 pub struct WebApp {
     pub launch_token: String,
     pub session_id: String,
@@ -65,7 +74,8 @@ pub struct WebApp {
     pub hub: Arc<OperationHub>,
     pub gateway_devices: RwLock<Option<Vec<Device>>>,
     pub tunnel_health: RwLock<Option<TunnelSnapshot>>,
-    pub pending_plan: RwLock<Option<(Hosts, Deployment, bool)>>,
+    server_versions: RwLock<[Option<String>; 2]>,
+    pending_preflight: Mutex<Option<PendingPreflight>>,
 }
 
 fn unix_secs() -> u64 {
@@ -100,7 +110,8 @@ impl WebApp {
             hub: Arc::new(OperationHub::new()),
             gateway_devices: RwLock::new(None),
             tunnel_health: RwLock::new(None),
-            pending_plan: RwLock::new(None),
+            server_versions: RwLock::new([None, None]),
+            pending_preflight: Mutex::new(None),
         })
     }
 
@@ -109,6 +120,23 @@ impl WebApp {
             store: self.store.clone(),
             hosts: self.hosts.read().unwrap().clone(),
             batch: self.batch,
+        }
+    }
+    fn default_sni(&self) -> &str {
+        if self.config.sni.is_empty() {
+            "www.wikipedia.org"
+        } else {
+            &self.config.sni
+        }
+    }
+    fn versions(&self) -> serde_json::Value {
+        let pair = self.server_versions.read().unwrap();
+        serde_json::json!({"a": pair[0], "b": pair[1], "bundled": env!("CARGO_PKG_VERSION")})
+    }
+    fn cache_devices(&self, stack: &Stack, group: vpn_domain::Group, devices: Option<Vec<Device>>) {
+        let mut cache = self.gateway_devices.write().unwrap();
+        if self.stack().root() == stack.root() && stack.group().ok() == Some(group) {
+            *cache = devices;
         }
     }
 

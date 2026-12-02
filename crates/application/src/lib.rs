@@ -30,6 +30,13 @@ pub struct Pair {
     pub a: Ssh,
     pub b: Ssh,
 }
+enum InstallMode<'a> {
+    Setup {
+        enroll_key: bool,
+        reconnect: Option<&'a dyn Prompt>,
+    },
+    Update,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallEvent {
     Connecting(Role),
@@ -53,6 +60,16 @@ impl Pair {
             Role::A => &mut self.a,
             Role::B => &mut self.b,
         }
+    }
+    fn verify_stored_plans(&mut self, approved: &Deployment, allow_unstaged: bool) -> Result<()> {
+        for role in [Role::A, Role::B] {
+            let stored: Option<Deployment> = self.get(role).json("stored-plan", &[])?;
+            ensure!(
+                stored.as_ref().map_or(allow_unstaged, |p| p == approved),
+                "Server {role} deployment identity changed"
+            );
+        }
+        Ok(())
     }
 }
 pub fn rpc<T: DeserializeOwned>(s: &mut Ssh, operation: &str, req: &Request) -> Result<T> {
@@ -115,6 +132,18 @@ impl Stack {
     pub fn group(&self) -> Result<Group> {
         Ok(store::load(&self.root().join("group.json"))?.unwrap_or(Group::Direct))
     }
+    pub fn app_key_enrolled(&self) -> bool {
+        ssh::existing_app_key(&self.store)
+            .and_then(|path| std::fs::read(path.with_extension("pub")).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .is_some_and(|key| {
+                store::load::<String>(&self.root().join("enrolled-key.json"))
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(&vpn_domain::digest(key.trim()))
+            })
+    }
     pub fn select(&self, group: Group) -> Result<()> {
         let _lock = self.store.lock()?;
         self.deployment()?;
@@ -141,18 +170,79 @@ impl Stack {
     }
     pub fn install_with_prompt(
         &self,
-        mut pair: Pair,
+        pair: Pair,
         image: Option<&Path>,
         checksum: Option<&str>,
         approved: &Deployment,
         enroll_key: bool,
         report: &mut dyn FnMut(InstallEvent),
     ) -> Result<Vec<PathBuf>> {
+        self.install_pair(
+            pair,
+            image,
+            checksum,
+            approved,
+            InstallMode::Setup {
+                enroll_key,
+                reconnect: None,
+            },
+            report,
+        )
+    }
+
+    pub fn install_reviewed(
+        &self,
+        preflight: (Pair, Deployment),
+        image: Option<&Path>,
+        checksum: Option<&str>,
+        enroll_key: bool,
+        prompt: &dyn Prompt,
+        report: &mut dyn FnMut(InstallEvent),
+    ) -> Result<Vec<PathBuf>> {
+        let (pair, approved) = preflight;
+        self.install_pair(
+            pair,
+            image,
+            checksum,
+            &approved,
+            InstallMode::Setup {
+                enroll_key,
+                reconnect: Some(prompt),
+            },
+            report,
+        )
+    }
+
+    fn install_pair(
+        &self,
+        mut pair: Pair,
+        image: Option<&Path>,
+        checksum: Option<&str>,
+        approved: &Deployment,
+        mode: InstallMode<'_>,
+        report: &mut dyn FnMut(InstallEvent),
+    ) -> Result<Vec<PathBuf>> {
         report(InstallEvent::VerifyingImage);
         let image = Image::open(image, checksum)?;
         let _lock = self.store.lock()?;
         report(InstallEvent::Inspecting);
-        let p = plan::discover(&mut pair.a, &mut pair.b, &approved.sni)?;
+        let p = match mode {
+            InstallMode::Setup {
+                reconnect: Some(prompt),
+                ..
+            } => {
+                // A live preflight pair already checked routes, architecture and available ports.
+                match pair.verify_stored_plans(approved, true) {
+                    Ok(()) => approved.clone(),
+                    Err(error) if error.is::<std::io::Error>() => {
+                        pair = self.pair_with_prompt(prompt)?;
+                        plan::discover(&mut pair.a, &mut pair.b, &approved.sni)?
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => plan::discover(&mut pair.a, &mut pair.b, &approved.sni)?,
+        };
         ensure!(
             &p == approved,
             "Server addresses or ports changed. Review the new plan before installing."
@@ -228,11 +318,27 @@ impl Stack {
         // Save both identities on disk before bringing up services so a partial install can be inspected or retried.
         store::write_json(&self.root().join("deployment.json"), &p)?;
         self.store.save_hosts(&self.hosts)?;
-        if enroll_key {
+        if matches!(
+            mode,
+            InstallMode::Setup {
+                enroll_key: true,
+                ..
+            }
+        ) {
             if let Ok((_, pub_key)) = ssh::ensure_app_key(&self.store) {
                 let payload = format!("{pub_key}\n");
+                let mut enrolled = true;
                 for role in [Role::B, Role::A] {
-                    let _ = pair.get(role).call("install-key", payload.as_bytes());
+                    enrolled &= pair
+                        .get(role)
+                        .call("install-key", payload.as_bytes())
+                        .is_ok();
+                }
+                let marker = self.root().join("enrolled-key.json");
+                if enrolled {
+                    store::write_json(&marker, &vpn_domain::digest(pub_key.trim()))?;
+                } else {
+                    store::remove_file(&marker)?;
                 }
             }
         }
@@ -243,9 +349,11 @@ impl Stack {
                 .with_context(|| format!("Start container services on {role}"))?;
         }
         let mut files = Vec::new();
-        report(InstallEvent::Profiles);
-        for group in [Group::Direct, Group::Original] {
-            files.extend(self.owner(&p, group, pair.get(group.gateway()))?);
+        if matches!(mode, InstallMode::Setup { .. }) {
+            report(InstallEvent::Profiles);
+            for group in [Group::Direct, Group::Original] {
+                files.extend(self.owner(&p, group, pair.get(group.gateway()))?);
+            }
         }
         drop(_lock);
         report(InstallEvent::CheckingLink);
@@ -273,16 +381,48 @@ impl Stack {
     pub fn rollback(&self) -> Result<()> {
         self.rollback_with_prompt(&TerminalPrompt)
     }
+    pub fn alerts_with_prompt(
+        &self,
+        enabled: Option<bool>,
+        webhook: Option<String>,
+        prompt: &dyn Prompt,
+    ) -> Result<Vec<Value>> {
+        if let Some(url) = &webhook {
+            vpn_domain::routing::validate_webhook(url)?;
+        }
+        self.both_with_prompt(
+            |pair| Request::Alerts {
+                pair,
+                enabled,
+                webhook: webhook.clone(),
+            },
+            prompt,
+        )
+    }
+    pub fn update_servers_with_prompt(
+        &self,
+        image: Option<&Path>,
+        checksum: Option<&str>,
+        prompt: &dyn Prompt,
+        report: &mut dyn FnMut(InstallEvent),
+    ) -> Result<()> {
+        let approved = self.deployment()?;
+        let mut pair = self.pair_with_prompt(prompt)?;
+        pair.verify_stored_plans(&approved, false)?;
+        self.install_pair(
+            pair,
+            image,
+            checksum,
+            &approved,
+            InstallMode::Update,
+            report,
+        )?;
+        Ok(())
+    }
     pub fn rollback_with_prompt(&self, prompt: &dyn Prompt) -> Result<()> {
         let p = self.deployment()?;
         let mut pair = self.pair_with_prompt(prompt)?;
-        for role in [Role::A, Role::B] {
-            let stored: Option<Deployment> = pair.get(role).json("stored-plan", &[])?;
-            ensure!(
-                stored.as_ref() == Some(&p),
-                "Server {role} deployment identity changed"
-            );
-        }
+        pair.verify_stored_plans(&p, false)?;
         for role in [Role::A, Role::B] {
             pair.get(role).call("down", &[])?;
         }

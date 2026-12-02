@@ -252,6 +252,8 @@ def run(executable):
         # A second first-time installation has its own pair and owner keys.
         for role in ("A", "B"):
             (probe / (role + ".json")).unlink()
+        for plan in probe.glob("*-plan.json"):
+            plan.unlink()
         setup(binary, root, extra, pending=True)
 
 

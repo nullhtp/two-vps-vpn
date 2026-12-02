@@ -11,7 +11,7 @@ use vpn_domain::{
 };
 use vpn_platform::{
     sharing,
-    ssh::{Interrupt, Prompt, Ssh, TerminalPrompt},
+    ssh::{Interrupt, Prompt, Ssh, TerminalPrompt, UnsupportedOperation},
     store::{self},
 };
 
@@ -208,6 +208,7 @@ impl Stack {
                 .context("Missing owner Xray credentials")?,
         )?;
         let folder = self.area(g).join("profiles");
+        let dns = self.dns_setting()?;
         let mut paths = Vec::new();
         for backup in [false, true] {
             if backup && g == Group::Direct {
@@ -221,7 +222,7 @@ impl Stack {
                 ("AWG31", &grant.address),
             ] {
                 let path = folder.join(format!("{role}-{file}.conf"));
-                write_profile(&path, &key, &grant, address, &endpoint)?;
+                write_profile(&path, &key, &grant, address, &endpoint, &dns)?;
                 paths.push(path);
             }
             let path = folder.join(format!("{role}-Xray.txt"));
@@ -316,13 +317,17 @@ impl Stack {
                             self.store.language().pick("Device", "Устройство")
                         )
                     })?;
-                let (ip, _, udp) = p.entry(g, false);
-                let path = cached;
-                write_profile(&path, &key, &grant, &grant.address, &format!("{ip}:{udp}"))?;
-                store::write_json(&path.with_file_name("name.json"), &grant.name)?;
+                self.save_guest_access(
+                    &p,
+                    g,
+                    name,
+                    &key,
+                    &grant,
+                    &mut session.as_mut().unwrap().ssh,
+                )?;
                 // A retry of a failed export copies this exact profile, even after changing the folder.
                 guest.intent = GuestIntent::Copy(key.keys.public);
-                path
+                cached
             };
             let exported = if let Some(folder) = output {
                 let target = folder.join(format!("{}.conf", name.filename(true)));
@@ -364,7 +369,9 @@ impl Stack {
             for format in ["AmneziaVPN.conf", "AWG31.conf", "Xray.txt"] {
                 let filename = format!("{role}-{format}");
                 let path = target.join(&filename);
-                sharing::copy_profile(&profiles.join(filename), &path)?;
+                let source = profiles.join(filename);
+                self.apply_saved_dns(&source)?;
+                sharing::copy_profile(&source, &path)?;
                 files.push(path);
             }
         }
@@ -375,6 +382,45 @@ impl Stack {
             .join("guests")
             .join(name.key_id())
             .join("VPN.conf")
+    }
+    fn save_guest_access(
+        &self,
+        p: &Deployment,
+        g: Group,
+        name: &DeviceName,
+        key: &LocalKey,
+        grant: &Access,
+        ssh: &mut Ssh,
+    ) -> Result<()> {
+        let path = self.guest_file(g, name);
+        let (ip, tcp, udp) = p.entry(g, false);
+        let fallback = path.with_file_name("Xray.txt");
+        if let Some(reality) = &grant.reality {
+            let link = profile::reality_link(
+                &format!("{ip}:{tcp}"),
+                p.server_name(g.gateway()),
+                &serde_json::to_value(reality)?,
+                name.as_str(),
+            )?;
+            reload_xray(ssh)?;
+            store::atomic(&fallback, link.as_bytes())?;
+        } else {
+            store::remove_file(&fallback)?;
+        }
+        store::write_json(&path.with_file_name("name.json"), &grant.name)?;
+        write_profile(
+            &path,
+            key,
+            grant,
+            &grant.address,
+            &format!("{ip}:{udp}"),
+            &self.dns_setting()?,
+        )
+    }
+
+    pub fn owner_xray_link(&self, g: Group) -> Result<Option<String>> {
+        let _lock = self.store.lock()?;
+        sharing::read_xray_link(&self.area(g).join("profiles/A-Xray.txt"))
     }
     pub fn device_session(&self, g: Group) -> Result<DeviceSession> {
         self.device_session_with_prompt(g, &TerminalPrompt)
@@ -408,22 +454,43 @@ impl Stack {
     ) -> Result<()> {
         ensure!(name.folded() != "owner", "The owner profile must be kept");
         let _lock = self.store.lock()?;
-        // The expected public key prevents a stale selection removing a replacement device.
-        self.query_with_prompt::<Value>(
-            g,
-            |pair| Request::Revoke {
-                pair,
+        let mut session = self.device_session_with_prompt(g, prompt)?;
+        self.revoke_in_session(g, name, public, &mut session)?;
+        Ok(())
+    }
+    fn revoke_in_session(
+        &self,
+        g: Group,
+        name: &DeviceName,
+        public: &str,
+        session: &mut DeviceSession,
+    ) -> Result<bool> {
+        let result: Value = rpc(
+            &mut session.ssh,
+            "rpc",
+            &Request::Revoke {
+                pair: session.pair.clone(),
                 name: name.to_string(),
                 public: public.to_string(),
             },
-            prompt,
         )?;
         let keyfile = self.keyfile(g, name);
-        if store::load::<LocalKey>(&keyfile)?.is_some_and(|k| k.keys.public == public) {
+        let matches = store::load::<LocalKey>(&keyfile)?.is_some_and(|k| k.keys.public == public);
+        if result["reload_xray"] == true
+            || (matches
+                && self
+                    .guest_file(g, name)
+                    .with_file_name("Xray.txt")
+                    .is_file())
+        {
+            reload_xray(&mut session.ssh)?;
+        }
+        if matches {
             let file = self.guest_file(g, name);
             let folder = file.parent().context("Missing device folder")?;
             for cached in [
                 file.clone(),
+                folder.join("Xray.txt"),
                 folder.join("name.json"),
                 folder.join("Scan.html"),
                 folder.join("Access.vpn"),
@@ -435,7 +502,40 @@ impl Stack {
             }
             store::remove_file(&keyfile)?;
         }
-        Ok(())
+        Ok(result["revoked"].as_bool().unwrap_or(true))
+    }
+    pub fn reissue_guest_with_prompt(
+        &self,
+        g: Group,
+        name: &DeviceName,
+        expected: &str,
+        prompt: &dyn Prompt,
+    ) -> Result<String> {
+        let _lock = self.store.lock()?;
+        ensure!(
+            name.folded() != "owner" && !self.guest_file(g, name).exists(),
+            "Only a gateway-only guest can be reissued"
+        );
+        ensure!(
+            store::load::<LocalKey>(&self.keyfile(g, name))?
+                .is_none_or(|k| k.keys.public == expected),
+            "Device identity changed. Refresh devices."
+        );
+        let p = self.deployment()?;
+        let mut session = self.device_session_with_prompt(g, prompt)?;
+        ensure!(
+            session.devices()?.iter().any(|d| !d.owner
+                && d.public == expected
+                && DeviceName::parse(&d.name).is_ok_and(|n| n.folded() == name.folded())),
+            "Gateway identity changed. Refresh devices."
+        );
+        ensure!(
+            self.revoke_in_session(g, name, expected, &mut session)?,
+            "Gateway device was already removed"
+        );
+        let (key, grant) = self.issue(&p, g, name, &mut session.ssh, &mut GuestIntent::Share)?;
+        self.save_guest_access(&p, g, name, &key, &grant, &mut session.ssh)?;
+        Ok(key.keys.public)
     }
     pub fn guest_profile_path(
         &self,
@@ -481,6 +581,7 @@ impl Stack {
                 let filename = format!("{role}-{format}");
                 let path = profiles.join(&filename);
                 if path.is_file() {
+                    self.apply_saved_dns(&path)?;
                     files.push((filename, path));
                 }
             }
@@ -521,7 +622,64 @@ impl Stack {
                 )
             );
         }
+        self.apply_saved_dns(&source)?;
         Ok(source)
+    }
+    pub fn dns_setting(&self) -> Result<String> {
+        let saved: Option<String> = store::load(&self.root().join("dns.json"))?;
+        profile::client_dns(saved.as_deref().unwrap_or(profile::DEFAULT_DNS))
+    }
+    pub fn set_dns_setting(&self, value: &str) -> Result<String> {
+        let dns = profile::client_dns(value)?;
+        let _lock = self.store.lock()?;
+        self.deployment()?;
+        store::write_json(&self.root().join("dns.json"), &dns)?;
+        Ok(dns)
+    }
+    pub(crate) fn apply_saved_dns(&self, path: &Path) -> Result<()> {
+        if path.extension().is_some_and(|ext| ext == "conf")
+            && self.root().join("dns.json").is_file()
+        {
+            let conf = std::fs::read_to_string(path)?;
+            let updated = profile_with_dns(&conf, &self.dns_setting()?)?;
+            if updated != conf {
+                store::atomic(path, updated.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+}
+fn profile_with_dns(conf: &str, dns: &str) -> Result<String> {
+    let mut out = String::new();
+    let mut interface = false;
+    let mut found = false;
+    for line in conf.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            interface = trimmed == "[Interface]";
+            if interface {
+                found = true;
+                out.push_str(line.trim_end_matches(['\r', '\n']));
+                out.push_str(&format!("\nDNS = {dns}\n"));
+                continue;
+            }
+        }
+        let existing_dns = interface
+            && trimmed
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "DNS");
+        if !existing_dns {
+            out.push_str(line);
+        }
+    }
+    ensure!(found, "Missing Interface in saved profile");
+    Ok(out)
+}
+fn reload_xray(ssh: &mut Ssh) -> Result<()> {
+    match ssh.call("reload-xray", &[]) {
+        Ok(_) => Ok(()),
+        Err(e) if e.is::<UnsupportedOperation>() => Ok(()),
+        Err(e) => Err(e).context("Reload Xray on the gateway"),
     }
 }
 fn write_profile(
@@ -530,15 +688,31 @@ fn write_profile(
     grant: &Access,
     address: &str,
     endpoint: &str,
+    dns: &str,
 ) -> Result<()> {
     let profile = AwgProfile {
         address,
         private: &key.keys.private,
-        dns: "1.1.1.1, 8.8.8.8",
+        dns,
         server_public: &grant.public,
         psk: &grant.psk,
         endpoint,
         options: profile::defaults(&grant.header),
     };
     store::atomic(path, profile.render()?.as_bytes())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dns_changes_only_interface_and_is_repeatable() {
+        let updated = profile_with_dns(
+            "[Interface]\nPrivateKey = example\nDNS = old\n[Peer]\nEndpoint = example:443\n",
+            "94.140.14.14",
+        )
+        .unwrap();
+        assert_eq!(updated.matches("DNS = ").count(), 1);
+        assert!(updated.contains("DNS = 94.140.14.14") && updated.contains("PrivateKey = example"));
+        assert_eq!(profile_with_dns(&updated, "94.140.14.14").unwrap(), updated);
+    }
 }
