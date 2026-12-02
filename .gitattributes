@@ -3,3 +3,4 @@
 *.sh text eol=lf
 vpn text eol=lf
 *.py text eol=lf
+crates/desktop/web/** text=auto eol=lf linguist-generated=true
