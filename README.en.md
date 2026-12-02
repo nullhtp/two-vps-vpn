@@ -2,7 +2,7 @@
 
 [Русский](README.md) · **English**
 
-A personal VPN on two VPSs. Devices connect to A in Russia over IPv4. Russian destination IPs exit through A and other destinations through B abroad. The macOS, Windows and Linux app sets up both servers over SSH and shares access by QR code or file.
+A personal VPN on two VPSs. Devices connect to A in Russia over IPv4. Russian destination IPs exit through A and other destinations through B abroad. The macOS, Windows and Linux app opens a guided local Web UI in your browser (with a `--tui` terminal fallback), sets up both servers over SSH, and shares access by inline QR code, `.conf` file, or a self-contained HTML setup card.
 
 ## Download
 
@@ -14,14 +14,15 @@ A personal VPN on two VPSs. Devices connect to A in Russia over IPv4. Russian de
 
 [Latest release](https://github.com/nullhtp/two-vps-vpn/releases/latest) · [SHA-256 checksums](https://github.com/nullhtp/two-vps-vpn/releases/latest/download/SHA256SUMS) · [Operations and backups](docs/operations.en.md)
 
-![VPN Access first run with options to set up two servers or restore a backup](docs/images/home-en.png)
-
 ## First run
 
 1. Prepare two x86‑64 Intel/AMD Linux VPSs with public IPv4 and IPv6, TUN, and root or sudo access. Use Ubuntu for automatic Docker installation. The two servers must be able to reach each other over IPv6.
 2. Download the archive for your computer from the table above and extract it in full. Open `Open VPN Access.command` on macOS or `VPNAccess.exe` on Windows. On Linux run `./VPNAccess`.
-3. Choose **Set up two servers**. Select each address with the arrow keys and press **Enter** to edit it. Expand its **SSH** entry to change the login or port. Choose **Check addresses and review**, inspect **Port details** if needed, then select **Start installation**. OpenSSH prompts for passwords locally.
-4. The result shows whether the tunnel between the servers was verified. Choose **Connect first device** to issue access, or **Check tunnel** to check again. To use an existing installation, choose **Restore a backup** on the first screen.
+3. In the browser window that opens, click **Set up my VPN**. Enter the IP address and password for **Server A (Russia)** and **Server B (abroad)** — or click **Paste from hosting email** to autofill fields from a hosting email snippet. Login (`root`), SSH port (`22`), and SSH config path live under **Advanced settings**.
+4. Keep **Remember access with a secure key** enabled if you want the app to enroll its own key on both servers so everyday actions need no password prompts. Any SSH password, `sudo`, or first-time server trust prompt appears directly in the browser.
+5. Click **Check servers**, review the summary, and click **Start installation**. When finished, choose **Connect my first phone** (or **Check again** if tunnel confirmation is pending). To restore an existing setup, choose **Restore from backup** on the welcome screen.
+
+> To use the classic terminal interface instead of the browser UI, run `./VPNAccess --tui` (or `./VPNAccess access`). To start the Web UI without launching a browser automatically, run `./VPNAccess web --no-open` (optionally with `--port <PORT>`).
 
 ## How traffic flows
 
@@ -33,18 +34,16 @@ flowchart LR
     B --> W["Site sees B's IP"]
 ```
 
-This is the **Direct entry** route. Enter a domain in **Look up a website** to see whether the site will see the IP of A in Russia or B abroad. When the domain's addresses use different exits, the app shows the route for each. **Original entry** terminates the VPN on B and also supplies a backup profile that connects directly to B.
+This is the default **Smart mode** (direct local access, international sites via B). Open **Check website** to see visually which server a domain uses. Under **Settings**, you can switch to **All traffic via abroad server** (routing all sites through B).
 
 ## Share access
 
-On the installation result screen, choose **Connect first device** and enter its name. On later launches, the app opens **Devices** for the selected profile group. Press **Tab** to focus actions and choose **Add device**. If the name already exists, choose **Open existing device** to reuse its profile.
+On subsequent launches, the app opens directly on **Devices** (showing saved local profiles without SSH):
 
-- **Show QR code** opens a local page. Scan each code in AmneziaVPN and tap **Connect**. For a newly issued phone, the terminal shows the connection check. Press **Esc** to leave the wait. [Scan a QR code in AmneziaVPN](https://docs.amnezia.org/documentation/instructions/connect-via-qr-code/)
-- **Save file with instructions** shows the destination. Select **Save**, **Browse folders**, or **Edit path**. Send the saved configuration and guide to the recipient. **Open folder** takes you to the files immediately. [Open a file in AmneziaVPN](https://docs.amnezia.org/documentation/instructions/connect-via-config/)
-- **Add a batch** lets you review the proposed names and issue separate keys for several devices.
-
-To show a QR again, select the saved phone with the arrow keys, press **Enter**, then choose **Show QR code**. Back in the terminal, press **Esc** to return to the card and **Esc** again to return to the same phone in Devices. Local sharing works offline.
-
-Choose **Refresh devices** to see gateway entries. A device card shows its last observed handshake. **More actions → Revoke access** verifies the guest on the gateway and asks for confirmation by name. The **Owner** entry offers profile export. Open **Servers** to look up a website, change profile groups or run setup again.
+- Click **+ Add device**, enter a name, and scan the inline **QR code** in **AmneziaVPN**. For newly created devices, the dashboard watches for the phone's connection in real time. [Scan a QR code in AmneziaVPN](https://docs.amnezia.org/documentation/instructions/connect-via-qr-code/)
+- To share access remotely, download the **.conf file**, download the standalone **setup card (HTML)** with AmneziaVPN app links, or copy ready-to-send chat instructions. [Open a file in AmneziaVPN](https://docs.amnezia.org/documentation/instructions/connect-via-config/)
+- **Add multiple** issues separate keys from a list of names or a numbered prefix.
+- Click **Refresh from server** to load gateway records and view local relative connection timestamps. Guests can be disabled via **Revoke access** with live identity verification and confirmation; the **Owner** profile is protected from revocation and lets you download owner files.
+- Use **Backup** to download an encrypted `.tvpn` archive or restore one via drag-and-drop.
 
 From a source checkout run `./vpn` (on Windows use `VPN Access.cmd`). Building from source requires Rust 1.94 or newer. [Build and test](docs/operations.en.md#from-source)

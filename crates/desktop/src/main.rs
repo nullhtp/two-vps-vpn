@@ -5,13 +5,14 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
 };
 use vpn_application::{
     access::{DeviceSession, GuestProfile, ShareEvent},
     format_json, Stack,
 };
+use vpn_desktop::web::{self, WebConfig};
 use vpn_domain::{
     batch_names, compose,
     deployment::{Deployment, Request},
@@ -24,6 +25,7 @@ use vpn_platform::{
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
 enum Action {
+    Web,
     Access,
     Plan,
     Install,
@@ -66,10 +68,16 @@ impl From<Selection> for Group {
     about = "Set up two containerized VPN servers and share device profiles."
 )]
 struct Args {
-    #[arg(value_enum, default_value = "access")]
-    action: Action,
+    #[arg(value_enum)]
+    action: Option<Action>,
     #[arg(help = "Device name, website, backup file, or name list (- for stdin)")]
     device: Option<String>,
+    #[arg(long, help = "Start the terminal interface instead of the Web UI")]
+    tui: bool,
+    #[arg(long, help = "Print the Web UI URL without opening a browser")]
+    no_open: bool,
+    #[arg(long, help = "Bind the Web UI server to a specific localhost port")]
+    port: Option<u16>,
     #[arg(long)]
     a: Option<String>,
     #[arg(long)]
@@ -320,12 +328,26 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
         Some(s) => s.into(),
         None => stack.group()?,
     };
-    match args.action {
+    let action = effective_action(args);
+    match action {
+        Action::Web => {
+            return web::run(
+                stack,
+                l,
+                WebConfig {
+                    no_open: args.no_open,
+                    port: args.port,
+                    sni: args.sni.clone(),
+                    image: args.image.clone(),
+                    image_sha256: args.image_sha256.clone(),
+                },
+            );
+        }
         Action::Access => return tui::run(stack, args, l),
         Action::Plan | Action::Install => {
             let (session, p) = progress::run(l, |report| stack.plan_with(&args.sni, report))?;
             describe(&p, l);
-            if matches!(args.action, Action::Install) {
+            if matches!(action, Action::Install) {
                 confirm(
                     args.yes,
                     l,
@@ -366,7 +388,7 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
                 })
                 .collect();
             println!("{}", format_json(&rows)?);
-            let verify_tunnel = matches!(args.action, Action::Check | Action::Diagnose);
+            let verify_tunnel = matches!(action, Action::Check | Action::Diagnose);
             if rows.len() < checks.len()
                 || verify_tunnel
                     && !checks
@@ -384,7 +406,7 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
             }
         }
         Action::AlertsStatus | Action::AlertsOn | Action::AlertsOff => {
-            let enabled = match args.action {
+            let enabled = match action {
                 Action::AlertsOn => Some(true),
                 Action::AlertsOff => Some(false),
                 _ => None,
@@ -484,7 +506,7 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
         Action::BackupExport | Action::BackupRestore => backup_action(
             &stack.store,
             Path::new(required(args)?),
-            matches!(args.action, Action::BackupExport),
+            matches!(action, Action::BackupExport),
             l,
             args.ssh_config.as_deref(),
         )?,
@@ -492,7 +514,20 @@ fn execute(args: &Args, stack: &Stack, l: Language) -> Result<()> {
     }
     Ok(())
 }
+fn effective_action(args: &Args) -> Action {
+    if args.tui {
+        return Action::Access;
+    }
+    match args.action {
+        Some(action) => action,
+        None if io::stdin().is_terminal() => Action::Web,
+        None => Action::Access,
+    }
+}
 fn run() -> Result<()> {
+    if std::env::var_os(vpn_platform::ssh::ASKPASS_ADDR_ENV).is_some() {
+        return vpn_platform::ssh::run_askpass_child();
+    }
     let mut args = Args::parse();
     if args.self_test || args.app_version {
         println!("VPNAccess {}", env!("CARGO_PKG_VERSION"));
@@ -502,13 +537,13 @@ fn run() -> Result<()> {
         ensure!(
             matches!(
                 args.action,
-                Action::Install | Action::Share | Action::ShareBatch | Action::Access
+                None | Some(Action::Install | Action::Share | Action::ShareBatch | Action::Access)
             ),
             "--output-dir is supported by install, access, share and share-batch"
         );
         args.output_dir = Some(std::path::absolute(store::expand(&dir))?);
     }
-    if matches!(args.action, Action::Compose) {
+    if matches!(args.action, Some(Action::Compose)) {
         let p: Deployment = serde_json::from_slice(&fs::read(required(&args)?)?)?;
         p.validate()?;
         let r = match args.role.as_deref() {
@@ -528,11 +563,14 @@ fn run() -> Result<()> {
         None => store::state_directory()?,
     });
     let l = store.language();
-    if matches!(args.action, Action::BackupExport | Action::BackupRestore) {
+    if matches!(
+        args.action,
+        Some(Action::BackupExport | Action::BackupRestore)
+    ) {
         return backup_action(
             &store,
             Path::new(required(&args)?),
-            matches!(args.action, Action::BackupExport),
+            matches!(args.action, Some(Action::BackupExport)),
             l,
             args.ssh_config.as_deref(),
         );

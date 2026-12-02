@@ -3,6 +3,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vpn_domain::{deployment::Request, Role};
+use vpn_platform::ssh::{Prompt, TerminalPrompt};
 
 pub enum Gateway {
     NoSsh(anyhow::Error),
@@ -22,13 +23,20 @@ impl ServerCheck {
 impl Stack {
     pub fn inspect_servers(
         &self,
+        report: impl FnMut(&ServerCheck) -> Result<()>,
+    ) -> Result<[ServerCheck; 2]> {
+        self.inspect_servers_with_prompt(report, &TerminalPrompt)
+    }
+    pub fn inspect_servers_with_prompt(
+        &self,
         mut report: impl FnMut(&ServerCheck) -> Result<()>,
+        prompt: &dyn Prompt,
     ) -> Result<[ServerCheck; 2]> {
         let request = Request::Status {
             pair: self.deployment()?.pair,
         };
         let mut inspect = |role| -> Result<ServerCheck> {
-            let gateway = match self.connect(role) {
+            let gateway = match self.connect_with_prompt(role, prompt) {
                 Err(err) => Gateway::NoSsh(err),
                 Ok(mut ssh) => match rpc(&mut ssh, "rpc", &request) {
                     Ok(row) => Gateway::Report(row),

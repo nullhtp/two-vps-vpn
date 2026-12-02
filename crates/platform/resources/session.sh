@@ -64,6 +64,29 @@ manage() {
     up) owned && compose up --detach --wait --wait-timeout 300 ;;
     status) owned && compose ps --format json ;;
     down) owned && compose down --timeout 20 ;;
+    install-key)
+      IFS= read -r key < "$work/in" || true
+      test -n "$key" || return 2
+      test "$(tr -d '\r\n' < "$work/in")" = "$key" || return 2
+      case "$key" in
+        ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*) ;;
+        *) return 2 ;;
+      esac
+      target_user=${SUDO_USER:-$(id -un)}
+      target_home=$(awk -F: -v u="$target_user" '$1 == u { print $6; exit }' /etc/passwd 2>/dev/null || true)
+      if [ -z "$target_home" ]; then target_home=$HOME; fi
+      mkdir -p -m 700 "$target_home/.ssh"
+      auth="$target_home/.ssh/authorized_keys"
+      touch "$auth"
+      chmod 600 "$auth"
+      if ! grep -qxF -- "$key" "$auth"; then
+        printf '%s\n' "$key" >> "$auth"
+      fi
+      if [ -n "${SUDO_USER:-}" ]; then
+        target_group=$(id -gn "$SUDO_USER" 2>/dev/null || printf '%s' "$SUDO_USER")
+        chown -R "$SUDO_USER:$target_group" "$target_home/.ssh"
+      fi
+      ;;
     *) return 64 ;;
   esac
 }

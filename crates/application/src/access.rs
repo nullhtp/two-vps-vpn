@@ -7,11 +7,11 @@ use vpn_domain::{
     deployment::{Access, Deployment, Device, Request},
     keys::KeyPair,
     profile::{self, AwgProfile},
-    DeviceName, Group,
+    DeviceName, Group, Language,
 };
 use vpn_platform::{
     sharing,
-    ssh::{Interrupt, Ssh},
+    ssh::{Interrupt, Prompt, Ssh, TerminalPrompt},
     store::{self},
 };
 
@@ -264,6 +264,17 @@ impl Stack {
         profiles: &mut [GuestProfile],
         output: Option<&Path>,
         session: &mut Option<DeviceSession>,
+        progress: impl FnMut(ShareEvent<'_>),
+    ) -> Result<()> {
+        self.save_with_prompt(g, profiles, output, session, &TerminalPrompt, progress)
+    }
+    pub fn save_with_prompt(
+        &self,
+        g: Group,
+        profiles: &mut [GuestProfile],
+        output: Option<&Path>,
+        session: &mut Option<DeviceSession>,
+        prompt: &dyn Prompt,
         mut progress: impl FnMut(ShareEvent<'_>),
     ) -> Result<()> {
         ensure!(
@@ -289,7 +300,7 @@ impl Stack {
                 self.local_profile(g, name, Some(public))?
             } else {
                 if session.is_none() {
-                    *session = Some(self.device_session(g)?);
+                    *session = Some(self.device_session_with_prompt(g, prompt)?);
                 }
                 let (key, grant) = self
                     .issue(
@@ -366,24 +377,47 @@ impl Stack {
             .join("VPN.conf")
     }
     pub fn device_session(&self, g: Group) -> Result<DeviceSession> {
+        self.device_session_with_prompt(g, &TerminalPrompt)
+    }
+    pub fn device_session_with_prompt(
+        &self,
+        g: Group,
+        prompt: &dyn Prompt,
+    ) -> Result<DeviceSession> {
         Ok(DeviceSession {
             pair: self.deployment()?.pair,
             group: g,
-            ssh: self.connect(g.gateway())?,
+            ssh: self.connect_with_prompt(g.gateway(), prompt)?,
         })
     }
     pub fn devices(&self, g: Group) -> Result<Vec<Device>> {
-        self.device_session(g)?.devices()
+        self.devices_with_prompt(g, &TerminalPrompt)
+    }
+    pub fn devices_with_prompt(&self, g: Group, prompt: &dyn Prompt) -> Result<Vec<Device>> {
+        self.device_session_with_prompt(g, prompt)?.devices()
     }
     pub fn revoke(&self, g: Group, name: &DeviceName, public: &str) -> Result<()> {
+        self.revoke_with_prompt(g, name, public, &TerminalPrompt)
+    }
+    pub fn revoke_with_prompt(
+        &self,
+        g: Group,
+        name: &DeviceName,
+        public: &str,
+        prompt: &dyn Prompt,
+    ) -> Result<()> {
         ensure!(name.folded() != "owner", "The owner profile must be kept");
         let _lock = self.store.lock()?;
         // The expected public key prevents a stale selection removing a replacement device.
-        self.query::<Value>(g, |pair| Request::Revoke {
-            pair,
-            name: name.to_string(),
-            public: public.to_string(),
-        })?;
+        self.query_with_prompt::<Value>(
+            g,
+            |pair| Request::Revoke {
+                pair,
+                name: name.to_string(),
+                public: public.to_string(),
+            },
+            prompt,
+        )?;
         let keyfile = self.keyfile(g, name);
         if store::load::<LocalKey>(&keyfile)?.is_some_and(|k| k.keys.public == public) {
             let file = self.guest_file(g, name);
@@ -402,6 +436,56 @@ impl Stack {
             store::remove_file(&keyfile)?;
         }
         Ok(())
+    }
+    pub fn guest_profile_path(
+        &self,
+        g: Group,
+        name: &DeviceName,
+        public: Option<&str>,
+    ) -> Result<PathBuf> {
+        let _lock = self.store.lock()?;
+        self.local_profile(g, name, public)
+    }
+    pub fn guest_qr_bundle(
+        &self,
+        g: Group,
+        name: &DeviceName,
+        public: Option<&str>,
+        l: Language,
+    ) -> Result<sharing::QrBundle> {
+        let _lock = self.store.lock()?;
+        let source = self.local_profile(g, name, public)?;
+        sharing::qr_bundle(&source, name, l)
+    }
+    pub fn guest_recipient_card(
+        &self,
+        g: Group,
+        name: &DeviceName,
+        public: Option<&str>,
+        l: Language,
+    ) -> Result<String> {
+        let _lock = self.store.lock()?;
+        let source = self.local_profile(g, name, public)?;
+        sharing::recipient_card_html(&source, name, l)
+    }
+    pub fn owner_profile_files(&self, g: Group) -> Result<Vec<(String, PathBuf)>> {
+        let _lock = self.store.lock()?;
+        let profiles = self.area(g).join("profiles");
+        let mut files = Vec::new();
+        for role in if g == Group::Direct {
+            &["A"][..]
+        } else {
+            &["A", "B"][..]
+        } {
+            for format in ["AmneziaVPN.conf", "AWG31.conf", "Xray.txt"] {
+                let filename = format!("{role}-{format}");
+                let path = profiles.join(&filename);
+                if path.is_file() {
+                    files.push((filename, path));
+                }
+            }
+        }
+        Ok(files)
     }
     pub fn qr(&self, g: Group, name: &DeviceName) -> Result<PathBuf> {
         self.qr_for(g, name, None)

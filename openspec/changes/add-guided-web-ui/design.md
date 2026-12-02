@@ -33,10 +33,10 @@ See `proposal.md` for motivation. Key constraints shaping this design:
   - *Tauri v2*: Better native window chrome, but adds WebView2/WebKitGTK system dependencies, installer packaging complexity across 6 architectures, and CI bundle changes.
   - *React/Vite SPA*: Adds Node.js build dependency to CI and complicates contributor setup for a UI with ~6 focused views.
 
-### Decision 2: Synchronous local HTTP + SSE server (`tiny_http`)
+### Decision 2: Synchronous local HTTP + SSE server (`std::net::TcpListener`)
 
-- **Choice**: Add `tiny_http` (minimal synchronous HTTP/1.1 server crate) in `crates/desktop` rather than `tokio` + `axum`. Bind exclusively to `127.0.0.1:0` (ephemeral port).
-- **Rationale**: `Stack` operations (`Ssh::connect`, `plan_with`, `install_with`, `inspect_servers`, `save_with_session`, `DeviceSession`) are synchronous blocking calls. Pairing `tiny_http` with `std::thread` workers and `std::sync::mpsc` channels avoids async runtime bloat, compiles quickly on all 6 targets, and maps naturally to background operation threads.
+- **Choice**: Implement a minimal, zero-dependency synchronous HTTP/1.1 + SSE server directly on `std::net::TcpListener` in `crates/desktop/src/web/http.rs`, avoiding `tokio`/`axum` or adding new external crates to `Cargo.lock`. Bind exclusively to `127.0.0.1:0` (ephemeral port).
+- **Rationale**: `Stack` operations (`Ssh::connect`, `plan_with`, `install_with`, `inspect_servers`, `save_with_session`, `DeviceSession`) are synchronous blocking calls. Pairing `std::net::TcpListener` with `std::thread` workers and `std::sync::mpsc` channels requires zero new dependencies, works completely offline under `--locked` CI builds on all 6 targets, and gives full control over SSE stream flushing and socket lifecycle.
 - **Security model**:
   - Launch generates a 256-bit random `launch_token` passed in the initial browser URL (`http://127.0.0.1:<port>/auth?token=<launch_token>`).
   - `GET /auth?token=...` validates the token in constant time, issues a random 256-bit `session_id` in an `HttpOnly; SameSite=Strict; Path=/` cookie plus a `csrf_token` returned to the client via `GET /api/state`, and redirects to `/`.

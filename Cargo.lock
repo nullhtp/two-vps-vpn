@@ -1488,15 +1488,20 @@ name = "vpn-desktop"
 version = "2.2.0"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "crossterm",
+ "hex",
  "ratatui",
  "rpassword",
+ "serde",
  "serde_json",
  "tempfile",
+ "url",
  "vpn-application",
  "vpn-domain",
  "vpn-platform",
+ "zeroize",
 ]
 
 [[package]]

@@ -60,6 +60,18 @@ impl DeviceProfile {
         let _lock = stack.store.lock()?;
         sharing::qr(&self.file(stack, g)?, &self.name, l)
     }
+    pub fn stored_path(&self, stack: &Stack, g: Group) -> Result<PathBuf> {
+        let _lock = stack.store.lock()?;
+        self.file(stack, g)
+    }
+    pub fn qr_bundle(&self, stack: &Stack, g: Group, l: Language) -> Result<sharing::QrBundle> {
+        let _lock = stack.store.lock()?;
+        sharing::qr_bundle(&self.file(stack, g)?, &self.name, l)
+    }
+    pub fn recipient_card(&self, stack: &Stack, g: Group, l: Language) -> Result<String> {
+        let _lock = stack.store.lock()?;
+        sharing::recipient_card_html(&self.file(stack, g)?, &self.name, l)
+    }
 }
 
 fn legacy_name(dir: &Path, id: &str) -> Option<DeviceName> {

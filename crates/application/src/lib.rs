@@ -17,7 +17,7 @@ use vpn_domain::{
 };
 use vpn_platform::{
     assets::Image,
-    ssh::Ssh,
+    ssh::{self, Prompt, Ssh, TerminalPrompt},
     store::{self, Store},
 };
 
@@ -72,12 +72,19 @@ impl Stack {
         Ok(p)
     }
     pub fn connect(&self, role: Role) -> Result<Ssh> {
-        Ssh::connect(&self.hosts, role, self.batch)
+        self.connect_with_prompt(role, &TerminalPrompt)
+    }
+    pub fn connect_with_prompt(&self, role: Role, prompt: &dyn Prompt) -> Result<Ssh> {
+        let identity = ssh::existing_app_key(&self.store);
+        Ssh::connect_with_prompt(&self.hosts, role, self.batch, identity.as_deref(), prompt)
     }
     pub fn pair(&self) -> Result<Pair> {
+        self.pair_with_prompt(&TerminalPrompt)
+    }
+    pub fn pair_with_prompt(&self, prompt: &dyn Prompt) -> Result<Pair> {
         Ok(Pair {
-            a: self.connect(Role::A)?,
-            b: self.connect(Role::B)?,
+            a: self.connect_with_prompt(Role::A, prompt)?,
+            b: self.connect_with_prompt(Role::B, prompt)?,
         })
     }
     pub fn plan(&self, sni: &str) -> Result<(Pair, Deployment)> {
@@ -88,10 +95,18 @@ impl Stack {
         sni: &str,
         report: &mut dyn FnMut(InstallEvent),
     ) -> Result<(Pair, Deployment)> {
+        self.plan_with_prompt(sni, report, &TerminalPrompt)
+    }
+    pub fn plan_with_prompt(
+        &self,
+        sni: &str,
+        report: &mut dyn FnMut(InstallEvent),
+        prompt: &dyn Prompt,
+    ) -> Result<(Pair, Deployment)> {
         report(InstallEvent::Connecting(Role::A));
-        let a = self.connect(Role::A)?;
+        let a = self.connect_with_prompt(Role::A, prompt)?;
         report(InstallEvent::Connecting(Role::B));
-        let b = self.connect(Role::B)?;
+        let b = self.connect_with_prompt(Role::B, prompt)?;
         let mut pair = Pair { a, b };
         report(InstallEvent::Inspecting);
         let deployment = plan::discover(&mut pair.a, &mut pair.b, sni)?;
@@ -116,10 +131,21 @@ impl Stack {
     }
     pub fn install_with(
         &self,
+        pair: Pair,
+        image: Option<&Path>,
+        checksum: Option<&str>,
+        approved: &Deployment,
+        report: &mut dyn FnMut(InstallEvent),
+    ) -> Result<Vec<PathBuf>> {
+        self.install_with_prompt(pair, image, checksum, approved, false, report)
+    }
+    pub fn install_with_prompt(
+        &self,
         mut pair: Pair,
         image: Option<&Path>,
         checksum: Option<&str>,
         approved: &Deployment,
+        enroll_key: bool,
         report: &mut dyn FnMut(InstallEvent),
     ) -> Result<Vec<PathBuf>> {
         report(InstallEvent::VerifyingImage);
@@ -202,6 +228,14 @@ impl Stack {
         // Save both identities on disk before bringing up services so a partial install can be inspected or retried.
         store::write_json(&self.root().join("deployment.json"), &p)?;
         self.store.save_hosts(&self.hosts)?;
+        if enroll_key {
+            if let Ok((_, pub_key)) = ssh::ensure_app_key(&self.store) {
+                let payload = format!("{pub_key}\n");
+                for role in [Role::B, Role::A] {
+                    let _ = pair.get(role).call("install-key", payload.as_bytes());
+                }
+            }
+        }
         for role in [Role::B, Role::A] {
             report(InstallEvent::Starting(role));
             pair.get(role)
@@ -222,16 +256,26 @@ impl Stack {
         Ok(files)
     }
     pub fn both(&self, make: impl Fn(String) -> Request) -> Result<Vec<Value>> {
+        self.both_with_prompt(make, &TerminalPrompt)
+    }
+    pub fn both_with_prompt(
+        &self,
+        make: impl Fn(String) -> Request,
+        prompt: &dyn Prompt,
+    ) -> Result<Vec<Value>> {
         let p = self.deployment()?;
-        let mut pair = self.pair()?;
+        let mut pair = self.pair_with_prompt(prompt)?;
         [Role::A, Role::B]
             .into_iter()
             .map(|r| rpc(pair.get(r), "rpc", &make(p.pair.clone())))
             .collect()
     }
     pub fn rollback(&self) -> Result<()> {
+        self.rollback_with_prompt(&TerminalPrompt)
+    }
+    pub fn rollback_with_prompt(&self, prompt: &dyn Prompt) -> Result<()> {
         let p = self.deployment()?;
-        let mut pair = self.pair()?;
+        let mut pair = self.pair_with_prompt(prompt)?;
         for role in [Role::A, Role::B] {
             let stored: Option<Deployment> = pair.get(role).json("stored-plan", &[])?;
             ensure!(
@@ -249,8 +293,20 @@ impl Stack {
         group: Group,
         make: impl FnOnce(String) -> Request,
     ) -> Result<T> {
+        self.query_with_prompt(group, make, &TerminalPrompt)
+    }
+    pub fn query_with_prompt<T: DeserializeOwned>(
+        &self,
+        group: Group,
+        make: impl FnOnce(String) -> Request,
+        prompt: &dyn Prompt,
+    ) -> Result<T> {
         let p = self.deployment()?;
-        rpc(&mut self.connect(group.gateway())?, "rpc", &make(p.pair))
+        rpc(
+            &mut self.connect_with_prompt(group.gateway(), prompt)?,
+            "rpc",
+            &make(p.pair),
+        )
     }
 }
 fn check_status(row: &Value) -> Result<()> {
