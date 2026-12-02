@@ -12,7 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from build import PLATFORMS, archive_name
+from build import PLATFORMS, archive_name, sha256
 
 ARCHIVES = sorted(map(archive_name, PLATFORMS))
 MANIFEST = "SHA256SUMS"
@@ -155,7 +155,7 @@ def check_builds(folder):
         path = folder / name
         if not path.stat().st_size:
             raise ValueError(f"The build archive {name} is empty.")
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest = sha256(path)
         if (folder / (name + ".sha256")).read_text("ascii").split() != [digest, name]:
             raise ValueError(f"The build checksum disagrees with {name}.")
         digests[name] = "sha256:" + digest

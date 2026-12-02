@@ -22,8 +22,11 @@ def archive_name(platform):
 
 
 def sha256(path):
+    digest = hashlib.sha256()
     with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+        while chunk := file.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def bundle(platform, source, output):
