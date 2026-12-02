@@ -52,7 +52,7 @@ Install Rust 1.94+ with Cargo and the OpenSSH client. From the repository root, 
 
 ### Checks before committing
 
-Run the formatter check, Clippy, the Rust tests and the packaging tests for all six platforms from the repository root. CI uses Rust 1.94.1 and Python 3.12.
+Run the formatter check, Clippy, the Rust tests and the packaging tests for all six platforms from the repository root. Rustup selects the same Rust toolchain locally and in CI. CI runs the packaging tests with Python 3.12. [Rust version and components](../rust-toolchain.toml)
 
 ```sh
 cargo fmt --all --check
@@ -73,4 +73,4 @@ npm run build
 
 ### Server image
 
-On x86‑64 Linux, install Python 3.12+, Docker, the `x86_64-unknown-linux-musl` Rust target, musl-tools and curl. From the repository root, run `python3 containers/build_image.py --output VPN-Node-linux-x64.tar.gz` to create the image and its checksum file. The CI lab starts two disposable servers in Docker and tests both protocols, IPv4 and IPv6 exits, profile issuance and revocation, and rollback. [Lab commands](../.github/workflows/rust-containers.yml)
+On x86‑64 Linux, install Python 3.12+, Docker, the `x86_64-unknown-linux-musl` Rust target, musl-tools and curl. From the repository root, run `python3 containers/build_image.py --output VPN-Node-linux-x64.tar.gz` to create the image and its checksum file. The build also works with a custom Cargo output directory set via `CARGO_TARGET_DIR`. The CI lab starts two disposable servers in Docker and tests both protocols, IPv4 and IPv6 exits, profile issuance and revocation, and rollback. [Lab commands](../.github/workflows/rust-containers.yml)

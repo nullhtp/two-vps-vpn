@@ -52,7 +52,7 @@
 
 ### Проверки перед коммитом
 
-Из корня репозитория запустите форматирование в режиме проверки, Clippy, тесты Rust и тесты упаковки для шести платформ. В CI используются Rust 1.94.1 и Python 3.12.
+Из корня репозитория запустите проверку форматирования, Clippy, тесты Rust и тесты упаковки для шести платформ. Rustup выбирает одну версию Rust для локальной сборки и CI. В CI тесты упаковки запускаются с Python 3.12. [Версия Rust и компоненты](../rust-toolchain.toml)
 
 ```sh
 cargo fmt --all --check
@@ -73,4 +73,4 @@ npm run build
 
 ### Серверный образ
 
-В Linux x86‑64 установите Python 3.12+, Docker, цель Rust `x86_64-unknown-linux-musl`, musl-tools и curl. Из корня репозитория запустите `python3 containers/build_image.py --output VPN-Node-linux-x64.tar.gz`. Скрипт создаёт образ и файл контрольной суммы. Стенд CI запускает два временных сервера в Docker и проверяет оба протокола, выходы по IPv4 и IPv6, выдачу и отзыв профилей и откат. [Команды стенда](../.github/workflows/rust-containers.yml)
+В Linux x86‑64 установите Python 3.12+, Docker, цель Rust `x86_64-unknown-linux-musl`, musl-tools и curl. Из корня репозитория запустите `python3 containers/build_image.py --output VPN-Node-linux-x64.tar.gz`. Скрипт создаёт образ и файл контрольной суммы. Если сборки Cargo хранятся отдельно, можно задать их каталог через `CARGO_TARGET_DIR`. Стенд CI запускает два временных сервера в Docker и проверяет оба протокола, выходы по IPv4 и IPv6, выдачу и отзыв профилей и откат. [Команды стенда](../.github/workflows/rust-containers.yml)
