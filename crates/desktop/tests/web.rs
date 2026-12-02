@@ -240,11 +240,21 @@ fn offline_devices_qr_sharing_setup_validation_and_backup_roundtrip() {
     let devices_resp: Value =
         serde_json::from_slice(&call(&app, authed(&app, "GET", "/api/devices", port, None)).body)
             .unwrap();
+    assert_eq!(devices_resp["gateway_synced"], false);
     let list = devices_resp["devices"].as_array().unwrap();
     assert_eq!(list.len(), 2);
     assert!(list.iter().any(|d| d["id"] == "owner"));
     let phone_id = phone.key_id();
     assert!(list.iter().any(|d| d["id"] == phone_id));
+
+    // A successful sync with an empty gateway keeps the same offline profiles available.
+    *app.gateway_devices.write().unwrap() = Some(Vec::new());
+    let synced: Value =
+        serde_json::from_slice(&call(&app, authed(&app, "GET", "/api/devices", port, None)).body)
+            .unwrap();
+    assert_eq!(synced["gateway_synced"], true);
+    assert_eq!(synced["devices"], devices_resp["devices"]);
+    *app.gateway_devices.write().unwrap() = None;
 
     // Inline QR bundle & downloads
     let qr_resp = call(
