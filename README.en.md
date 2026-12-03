@@ -16,7 +16,7 @@ A personal VPN on two VPSs. Devices connect to A in Russia over IPv4. Russian de
 
 ## First run
 
-These steps apply to version 2.4.0. Version 2.2.0 opens the setup menu in the terminal. [First run in 2.2.0](https://github.com/nullhtp/two-vps-vpn/blob/v2.2.0/README.en.md#first-run)
+These steps apply to version 2.4.1. Version 2.2.0 opens the setup menu in the terminal. [First run in 2.2.0](https://github.com/nullhtp/two-vps-vpn/blob/v2.2.0/README.en.md#first-run)
 
 1. Prepare two x86‑64 Intel/AMD Linux VPSs with public IPv4 and IPv6, TUN, and root or sudo access. The servers must reach each other over IPv6. Setup can install Docker on Ubuntu and Debian 12/13. On other Linux distributions, install Docker Engine and the Compose plugin before setup. Detailed requirements and a step-by-step guide with screenshots are built into the app—click **How to register VPS servers** on the welcome screen or **Need servers? Step-by-step guide** on the setup screen.
 2. Download the archive for your computer from the table above and extract it in full. Open `Open VPN Access.command` on macOS or `VPNAccess.exe` on Windows. On Linux run `./VPNAccess`.
