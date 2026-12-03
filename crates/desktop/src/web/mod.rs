@@ -345,7 +345,7 @@ pub fn run(original: &Stack, l: Language, config: WebConfig) -> Result<()> {
             )
         );
         println!("{url}");
-        if let Err(err) = vpn_platform::desktop::open(std::path::Path::new(&url)) {
+        if let Err(err) = vpn_platform::desktop::open_url(&url) {
             eprintln!(
                 "{} {err}",
                 l.pick(
