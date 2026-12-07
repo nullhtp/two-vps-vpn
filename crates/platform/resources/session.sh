@@ -9,6 +9,13 @@ project=vpn-access-v2
 image='@NODE_IMAGE@'
 compose() { docker compose --project-name "$project" -f "$stack/compose.json" "$@"; }
 owned() { test -f "$stack/.vpn-access-v2" && test "$(cat "$stack/.vpn-access-v2")" = "$project"; }
+user_home() {
+  h=$(getent passwd "$1" 2>/dev/null | awk -F: 'NR == 1 { print $6; exit }' || true)
+  if [ -z "$h" ]; then
+    h=$(awk -F: -v u="$1" '$1 == u { print $6; exit }' /etc/passwd 2>/dev/null || true)
+  fi
+  printf '%s' "$h"
+}
 replace_config() {
   name=$1
   mode=$2
@@ -99,9 +106,15 @@ manage() {
         ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*) ;;
         *) return 2 ;;
       esac
-      target_user=${SUDO_USER:-$(id -un)}
-      target_home=$(awk -F: -v u="$target_user" '$1 == u { print $6; exit }' /etc/passwd 2>/dev/null || true)
-      if [ -z "$target_home" ]; then target_home=$HOME; fi
+      if [ -n "${SUDO_USER:-}" ]; then
+        target_home=$(user_home "$SUDO_USER")
+      else
+        target_home=${HOME:-}
+        if [ -z "$target_home" ]; then
+          target_home=$(user_home "$(id -un)")
+        fi
+      fi
+      test -n "$target_home" || return 1
       mkdir -p -m 700 "$target_home/.ssh"
       auth="$target_home/.ssh/authorized_keys"
       touch "$auth"

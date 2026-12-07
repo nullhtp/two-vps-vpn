@@ -733,15 +733,17 @@ mod tests {
         let fake_home = tmp.path().join("home");
         fs::create_dir(&fake_home).unwrap();
         let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterial vpn-access\n";
-        let run = |payload: &[u8]| {
-            let mut child = Command::new("sh")
-                .arg(&script_path)
-                .env("HOME", &fake_home)
-                .env_remove("SUDO_USER")
+        let run_for = |home: &Path, sudo_user: Option<&str>, payload: &[u8]| {
+            let mut cmd = Command::new("sh");
+            cmd.arg(&script_path)
+                .env("HOME", home)
                 .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
+                .stdout(Stdio::piped());
+            match sudo_user {
+                Some(user) => cmd.env("SUDO_USER", user),
+                None => cmd.env_remove("SUDO_USER"),
+            };
+            let mut child = cmd.spawn().unwrap();
             {
                 let mut stdin = child.stdin.take().unwrap();
                 writeln!(stdin, "install-key {}", payload.len()).unwrap();
@@ -759,16 +761,26 @@ mod tests {
                 .map(ToOwned::to_owned)
                 .collect()
         };
-        let first = run(key.as_bytes());
+        let first = run_for(&fake_home, None, key.as_bytes());
         assert_eq!(reply_tokens(&first), vec!["0", "0"]);
-        let second = run(key.as_bytes());
+        let second = run_for(&fake_home, None, key.as_bytes());
         assert_eq!(reply_tokens(&second), vec!["0", "0"]);
         let auth = fs::read_to_string(fake_home.join(".ssh/authorized_keys")).unwrap();
         assert_eq!(auth.lines().count(), 1);
         assert_eq!(auth, key);
 
-        let bad = run(b"ssh-ed25519 bad\nsecond-line\n");
+        let bad = run_for(&fake_home, None, b"ssh-ed25519 bad\nsecond-line\n");
         assert_eq!(reply_tokens(&bad), vec!["2", "0"]);
+
+        let sudo_fallback_home = tmp.path().join("sudo-fallback-home");
+        fs::create_dir(&sudo_fallback_home).unwrap();
+        let missing_sudo = run_for(
+            &sudo_fallback_home,
+            Some("vpn-access-no-such-user"),
+            key.as_bytes(),
+        );
+        assert_eq!(reply_tokens(&missing_sudo), vec!["1", "0"]);
+        assert!(!sudo_fallback_home.join(".ssh").exists());
     }
 
     #[cfg(unix)]
